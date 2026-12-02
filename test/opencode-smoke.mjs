@@ -168,7 +168,9 @@ async function checkOpenCode(baseURL) {
       const result = [...inbox, ...history].find(message => message.type === "synthetic" && !previous.has(message.id));
       assert(result, `No result from /agentrouter_${action}`);
       previous.add(result.id);
-      return result.payload?.text ?? result.text;
+      const report = result.payload?.text ?? result.text;
+      assert.equal(result.payload?.description ?? result.description, report, `Terminal reply from /agentrouter_${action}`);
+      return report;
     }
 
     assert.match(await slash("status"), /API key: not configured/);

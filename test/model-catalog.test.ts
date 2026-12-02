@@ -25,7 +25,14 @@ test("the model picker follows the gateway catalog at startup and after sync", a
     await rm(home, { recursive: true });
   });
 
-  let pricing = [pricingModel("gpt-6.2-sol", "openai"), pricingModel("new-chat", "openai")];
+  const liveNames = new Map([
+    ["gpt-6.2-sol", "GPT 6.2 Sol"],
+    ["gemini-4-carbon", "Gemini 4 Carbon"],
+    ["gemini-4-neon", "Gemini 4 Neon"],
+    ["deepseek-v4.1-flash", "DeepSeek V4.1 Flash"],
+    ["new-chat", "new-chat"],
+  ]);
+  let pricing = [...liveNames.keys()].map(id => pricingModel(id, "openai"));
   let offline = false;
   t.mock.method(globalThis, "fetch", async (url: string) => {
     assert.equal(String(url), "https://agentrouter.org/api/pricing");
@@ -65,8 +72,8 @@ test("the model picker follows the gateway catalog at startup and after sync", a
   } as unknown as Plugin.Context;
   await plugin.setup(ctx);
   const available = () => [...models].filter(([, model]) => model.enabled).map(([id]) => id);
-  assert.deepEqual(available(), [`${PROVIDERS.openai}/gpt-6.2-sol`, `${PROVIDERS.openai}/new-chat`]);
-  assert.equal(models.get(`${PROVIDERS.openai}/gpt-6.2-sol`)?.name, "GPT 6.2 Sol");
+  assert.deepEqual(available(), [...liveNames.keys()].map(id => `${PROVIDERS.openai}/${id}`));
+  for (const [id, name] of liveNames) assert.equal(models.get(`${PROVIDERS.openai}/${id}`)?.name, name);
 
   const sync = commands.get("agentrouter_sync")!;
   const sessionID = SessionID.create();
@@ -79,10 +86,19 @@ test("the model picker follows the gateway catalog at startup and after sync", a
   assert.equal(models.get(updated[0])?.package, "aisdk:@ai-sdk/openai");
   assert.equal(models.get(updated[1])?.package, "aisdk:@ai-sdk/anthropic");
 
+  pricing = [pricingModel("gpt-6.1-sol", "openai"), pricingModel("claude-opus-4-8", "anthropic")];
+  const returned = new Map([
+    [`${PROVIDERS.openai}/gpt-6.1-sol`, "GPT 6.1 Sol"],
+    [`${PROVIDERS.anthropic}/claude-opus-4-8`, "Claude Opus 4.8"],
+  ]);
+  await runSync();
+  assert.deepEqual(available(), [...returned.keys()]);
+  for (const [id, name] of returned) assert.equal(models.get(id)?.name, name);
+
   offline = true;
   await runSync();
   assert.match(report, /loaded from cache/);
-  assert.deepEqual(available(), updated);
+  assert.deepEqual(available(), [...returned.keys()]);
 
   offline = false;
   pricing = [];

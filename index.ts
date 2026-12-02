@@ -51,6 +51,7 @@ function knownModel(
   };
 }
 
+// Keep specs for retired models so they retain their names and settings if the gateway lists them again.
 export const KNOWN_MODEL_SPECS: Record<string, ModelSpec> = Object.fromEntries([
   knownModel("gpt-6-astra", "GPT 6 Astra", "responses", 1048576, 131072, 8, 40),
   knownModel("gpt-6.1-sol", "GPT 6.1 Sol", "responses", 1050000, 128000, 3, 15),
@@ -68,6 +69,13 @@ export const KNOWN_MODEL_SPECS: Record<string, ModelSpec> = Object.fromEntries([
   knownModel("claude-opus-4-7", "Claude Opus 4.7", "anthropic", 1048576, 65536, 8, 40),
   knownModel("claude-opus-4-6", "Claude Opus 4.6", "anthropic", 1048576, 65536, 2, 10),
 ].map(spec => [spec.id, spec]));
+
+// Display labels for catalog entries that don't have a built-in spec.
+const MODEL_DISPLAY_NAMES = new Map([
+  ["deepseek-v4.1-flash", "DeepSeek V4.1 Flash"],
+  ["gemini-4-carbon", "Gemini 4 Carbon"],
+  ["gemini-4-neon", "Gemini 4 Neon"],
+]);
 
 export interface ModelSpec {
   id: string;
@@ -951,7 +959,7 @@ export function buildModelsFromPricing(apiPricing: ApiPricingModel[] | null): {
     const models = isAnthropic ? claudeModels : openaiModels;
     models.push({
       id,
-      name: id,
+      name: MODEL_DISPLAY_NAMES.get(id) ?? id,
       ...(!isAnthropic && hasResponses ? { api: "openai-responses" } : {}),
       reasoning: true,
       input: isVision ? ["text", "image"] : ["text"],
@@ -1672,7 +1680,14 @@ export default Plugin.define({
         editor.add({ name: `agentrouter_${action}`, description, async execute(input) {
           const value = action === "pacing" || action === "key" ? input.prompt.text.trim() || undefined : undefined;
           const text = await execute(action, value);
-          await ctx.session.synthetic({ sessionID: input.sessionID, text, description: "AgentRouter", resume: false, delivery: input.delivery });
+          // OpenCode renders the description in the transcript and sends text to the model.
+          await ctx.session.synthetic({
+            sessionID: input.sessionID,
+            text,
+            description: text,
+            resume: false,
+            delivery: input.delivery,
+          });
         } });
       }
     });
