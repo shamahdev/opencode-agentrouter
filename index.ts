@@ -21,202 +21,53 @@ export type Json = Record<string, any>;
 export type Protocol = "responses" | "chat" | "anthropic";
 export type Fetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
-export const KNOWN_MODEL_SPECS: Record<string, ModelSpec> = {
-  "gpt-6-astra": {
-    id: "gpt-6-astra",
-    name: "GPT 6 Astra",
-    providerType: "openai",
-    api: "openai-responses",
-    input: ["text", "image"],
-    contextWindow: 1048576,
-    maxTokens: 131072,
+// Prices in these rows are USD per million tokens; ModelSpec stores USD per token.
+function knownModel(
+  id: string, name: string, protocol: Protocol, contextWindow: number, maxTokens: number,
+  inputPrice: number, outputPrice: number, cacheReadPrice = 0,
+): ModelSpec {
+  const anthropic = protocol === "anthropic";
+  return {
+    id,
+    name,
+    providerType: anthropic ? "anthropic" : "openai",
+    ...(protocol === "responses" ? { api: "openai-responses" } : {}),
+    ...(protocol === "chat" ? {} : { input: ["text", "image"] }),
+    contextWindow,
+    maxTokens,
     reasoning: true,
-    compat: { sendSessionAffinityHeaders: false },
-    cost: { input: 8.0 / 1_000_000, output: 40.0 / 1_000_000, cacheRead: 0, cacheWrite: 0 },
-  },
-  "gpt-6.1-sol": {
-    id: "gpt-6.1-sol",
-    name: "GPT 6.1 Sol",
-    providerType: "openai",
-    api: "openai-responses",
-    input: ["text", "image"],
-    contextWindow: 1050000,
-    maxTokens: 128000,
-    reasoning: true,
-    compat: { sendSessionAffinityHeaders: false },
-    cost: { input: 3.0 / 1_000_000, output: 15.0 / 1_000_000, cacheRead: 0, cacheWrite: 0 },
-  },
-  "gpt-6.2-astra": {
-    id: "gpt-6.2-astra",
-    name: "GPT 6.2 Astra",
-    providerType: "openai",
-    api: "openai-responses",
-    input: ["text", "image"],
-    contextWindow: 1048576,
-    maxTokens: 131072,
-    reasoning: true,
-    compat: { sendSessionAffinityHeaders: false },
-    cost: { input: 10.0 / 1_000_000, output: 50.0 / 1_000_000, cacheRead: 0, cacheWrite: 0 },
-  },
-  "gpt-6.2-sol": {
-    id: "gpt-6.2-sol",
-    name: "GPT 6.2 Sol",
-    providerType: "openai",
-    api: "openai-responses",
-    input: ["text", "image"],
-    contextWindow: 1050000,
-    maxTokens: 128000,
-    reasoning: true,
-    compat: { sendSessionAffinityHeaders: false },
-    cost: { input: 7.0 / 1_000_000, output: 35.0 / 1_000_000, cacheRead: 0, cacheWrite: 0 },
-  },
-  "gpt-5.6-sol": {
-    id: "gpt-5.6-sol",
-    name: "GPT 5.6 Sol",
-    providerType: "openai",
-    api: "openai-responses",
-    input: ["text", "image"],
-    contextWindow: 1048576,
-    maxTokens: 131072,
-    reasoning: true,
-    compat: { sendSessionAffinityHeaders: false },
-    cost: { input: 8.0 / 1_000_000, output: 40.0 / 1_000_000, cacheRead: 0, cacheWrite: 0 },
-  },
-  "deepseek-v4-flash": {
-    id: "deepseek-v4-flash",
-    name: "DeepSeek V4 Flash",
-    providerType: "openai",
-    contextWindow: 1048576,
-    maxTokens: 65536,
-    reasoning: true,
-    compat: {
-      sendSessionAffinityHeaders: false,
-    },
-    cost: { input: 4.0 / 1_000_000, output: 12.0 / 1_000_000, cacheRead: 2.0 / 1_000_000, cacheWrite: 0 },
-  },
-  "deepseek-v4f": {
-    id: "deepseek-v4f",
-    name: "DeepSeek V4F",
-    providerType: "openai",
-    contextWindow: 1048576,
-    maxTokens: 65536,
-    reasoning: true,
-    compat: {
-      sendSessionAffinityHeaders: false,
-    },
-    cost: { input: 4.0 / 1_000_000, output: 12.0 / 1_000_000, cacheRead: 2.0 / 1_000_000, cacheWrite: 0 },
-  },
-  "glm-5.3": {
-    id: "glm-5.3",
-    name: "GLM 5.3",
-    providerType: "openai",
-    contextWindow: 1048576,
-    maxTokens: 131072,
-    reasoning: true,
-    compat: { sendSessionAffinityHeaders: false },
-    cost: { input: 3.0 / 1_000_000, output: 12.0 / 1_000_000, cacheRead: 0, cacheWrite: 0 },
-  },
-  "glm-5.2": {
-    id: "glm-5.2",
-    name: "GLM 5.2",
-    providerType: "openai",
-    contextWindow: 1048576,
-    maxTokens: 131072,
-    reasoning: true,
-    compat: { sendSessionAffinityHeaders: false },
-    cost: { input: 3.0 / 1_000_000, output: 12.0 / 1_000_000, cacheRead: 0, cacheWrite: 0 },
-  },
-  "gpt-5.5": {
-    id: "gpt-5.5",
-    name: "GPT 5.5",
-    providerType: "openai",
-    contextWindow: 1048576,
-    maxTokens: 131072,
-    reasoning: true,
-    compat: { sendSessionAffinityHeaders: false },
-    cost: { input: 4.0 / 1_000_000, output: 8.0 / 1_000_000, cacheRead: 0, cacheWrite: 0 },
-  },
-  "claude-opus-4-8": {
-    id: "claude-opus-4-8",
-    name: "Claude Opus 4.8",
-    providerType: "anthropic",
-    input: ["text", "image"],
-    contextWindow: 1048576,
-    maxTokens: 65536,
-    reasoning: true,
-    compat: {
+    compat: anthropic ? {
       forceAdaptiveThinking: true,
       allowEmptySignature: true,
       sendSessionAffinityHeaders: true,
       supportsEagerToolInputStreaming: false,
+    } : { sendSessionAffinityHeaders: false },
+    cost: {
+      input: inputPrice / 1_000_000,
+      output: outputPrice / 1_000_000,
+      cacheRead: cacheReadPrice / 1_000_000,
+      cacheWrite: 0,
     },
-    cost: { input: 8.0 / 1_000_000, output: 40.0 / 1_000_000, cacheRead: 0, cacheWrite: 0 },
-  },
-  "claude-opus-5-5": {
-    id: "claude-opus-5-5",
-    name: "Claude Opus 5.5",
-    providerType: "anthropic",
-    input: ["text", "image"],
-    contextWindow: 1000000,
-    maxTokens: 128000,
-    reasoning: true,
-    compat: {
-      forceAdaptiveThinking: true,
-      allowEmptySignature: true,
-      sendSessionAffinityHeaders: true,
-      supportsEagerToolInputStreaming: false,
-    },
-    cost: { input: 12.0 / 1_000_000, output: 12.0 / 1_000_000, cacheRead: 0, cacheWrite: 0 },
-  },
-  "claude-opus-5": {
-    id: "claude-opus-5",
-    name: "Claude Opus 5",
-    providerType: "anthropic",
-    input: ["text", "image"],
-    contextWindow: 1048576,
-    maxTokens: 65536,
-    reasoning: true,
-    compat: {
-      forceAdaptiveThinking: true,
-      allowEmptySignature: true,
-      sendSessionAffinityHeaders: true,
-      supportsEagerToolInputStreaming: false,
-    },
-    cost: { input: 6.0 / 1_000_000, output: 30.0 / 1_000_000, cacheRead: 0, cacheWrite: 0 },
-  },
-  "claude-opus-4-7": {
-    id: "claude-opus-4-7",
-    name: "Claude Opus 4.7",
-    providerType: "anthropic",
-    input: ["text", "image"],
-    contextWindow: 1048576,
-    maxTokens: 65536,
-    reasoning: true,
-    compat: {
-      forceAdaptiveThinking: true,
-      allowEmptySignature: true,
-      sendSessionAffinityHeaders: true,
-      supportsEagerToolInputStreaming: false,
-    },
-    cost: { input: 8.0 / 1_000_000, output: 40.0 / 1_000_000, cacheRead: 0, cacheWrite: 0 },
-  },
-  "claude-opus-4-6": {
-    id: "claude-opus-4-6",
-    name: "Claude Opus 4.6",
-    providerType: "anthropic",
-    input: ["text", "image"],
-    contextWindow: 1048576,
-    maxTokens: 65536,
-    reasoning: true,
-    compat: {
-      forceAdaptiveThinking: true,
-      allowEmptySignature: true,
-      sendSessionAffinityHeaders: true,
-      supportsEagerToolInputStreaming: false,
-    },
-    cost: { input: 2.0 / 1_000_000, output: 10.0 / 1_000_000, cacheRead: 0, cacheWrite: 0 },
-  },
-};
+  };
+}
+
+export const KNOWN_MODEL_SPECS: Record<string, ModelSpec> = Object.fromEntries([
+  knownModel("gpt-6-astra", "GPT 6 Astra", "responses", 1048576, 131072, 8, 40),
+  knownModel("gpt-6.1-sol", "GPT 6.1 Sol", "responses", 1050000, 128000, 3, 15),
+  knownModel("gpt-6.2-astra", "GPT 6.2 Astra", "responses", 1048576, 131072, 10, 50),
+  knownModel("gpt-6.2-sol", "GPT 6.2 Sol", "responses", 1050000, 128000, 7, 35),
+  knownModel("gpt-5.6-sol", "GPT 5.6 Sol", "responses", 1048576, 131072, 8, 40),
+  knownModel("deepseek-v4-flash", "DeepSeek V4 Flash", "chat", 1048576, 65536, 4, 12, 2),
+  knownModel("deepseek-v4f", "DeepSeek V4F", "chat", 1048576, 65536, 4, 12, 2),
+  knownModel("glm-5.3", "GLM 5.3", "chat", 1048576, 131072, 3, 12),
+  knownModel("glm-5.2", "GLM 5.2", "chat", 1048576, 131072, 3, 12),
+  knownModel("gpt-5.5", "GPT 5.5", "chat", 1048576, 131072, 4, 8),
+  knownModel("claude-opus-4-8", "Claude Opus 4.8", "anthropic", 1048576, 65536, 8, 40),
+  knownModel("claude-opus-5-5", "Claude Opus 5.5", "anthropic", 1000000, 128000, 12, 12),
+  knownModel("claude-opus-5", "Claude Opus 5", "anthropic", 1048576, 65536, 6, 30),
+  knownModel("claude-opus-4-7", "Claude Opus 4.7", "anthropic", 1048576, 65536, 8, 40),
+  knownModel("claude-opus-4-6", "Claude Opus 4.6", "anthropic", 1048576, 65536, 2, 10),
+].map(spec => [spec.id, spec]));
 
 export interface ModelSpec {
   id: string;
@@ -269,29 +120,11 @@ export const DECOMMISSIONED_MODELS: string[] = [
   "agentrouter-openai/gpt-5.5",
 ];
 
-export const AVAILABLE_MODEL_IDS = new Set<string>([
-  "gpt-6.2-astra",
-  "gpt-6.2-sol",
-]);
-
-export const DECOMMISSIONED_MODEL_IDS = new Set<string>([
-  "gpt-6.1-sol",
-  "gpt-6-astra",
-  "gpt-5.6-sol",
-  "claude-opus-5-5",
-  "claude-opus-5",
-  "claude-opus-4-8",
-  "claude-opus-4-7",
-  "claude-opus-4-6",
-  "glm-5.3",
-  "glm-5.2",
-  "gpt-5.5",
-]);
+export const DECOMMISSIONED_MODEL_IDS = new Set(DECOMMISSIONED_MODELS.map(model => model.split("/")[1]));
 
 export function isBinaryDump(text: string): boolean {
   if (typeof text !== "string" || text.length === 0) return false;
-  if (text.includes("\x7fELF") || text.includes("ELF\x02\x01")) return true;
-  if (text.includes("\x00\x00")) return true;
+  if (/\x7fELF|ELF\x02\x01|\x00\x00/.test(text)) return true;
 
   const sampleLen = Math.min(text.length, 2000);
   let nonPrintable = 0;
@@ -304,12 +137,7 @@ export function isBinaryDump(text: string): boolean {
   if (nonPrintable > 15) return true;
 
   // Unbroken string tokens (minified binary dumps, strings binary dumps without whitespace)
-  if (text.length > 600) {
-    const tokens = text.split(/(?:\\n|\\r|[\s\r\n\t])+/);
-    for (const t of tokens) {
-      if (t.length > 600) return true;
-    }
-  }
+  if (text.length > 600 && text.split(/(?:\\n|\\r|\s)+/).some(token => token.length > 600)) return true;
 
   // Large strings (>8KB) with extremely low whitespace density (< 1.5%)
   if (text.length > 8000) {
@@ -329,12 +157,8 @@ export function isBinaryDump(text: string): boolean {
 }
 
 export function sanitizeToolCallArguments(args: string): string {
-  if (typeof args !== "string") {
-    return JSON.stringify(args ?? {});
-  }
-  // Homophone / false-positive Russian WAF replacements
-  let sanitized = args.replace(/Ключевое/g, "Главное").replace(/ключевое/g, "главное");
-  // Tool call arguments MUST be valid JSON (never replace with REDACTED_NOTE)
+  if (typeof args !== "string") return JSON.stringify(args ?? {});
+  const sanitized = replaceBlockedWord(args);
   try {
     JSON.parse(sanitized);
     return sanitized;
@@ -343,143 +167,87 @@ export function sanitizeToolCallArguments(args: string): string {
   }
 }
 
+function emptyToolCall(id: unknown, name = "tool") {
+  return { id, type: "function", function: { name, arguments: "{}" } };
+}
+
+function orphanedToolResult(id: unknown, content: unknown): string {
+  const text = typeof content === "string" ? content : JSON.stringify(content ?? "");
+  return `[Tool Result ${id || ""}]: ${text}`;
+}
+
+function sanitizeToolCalls(calls: any[]): void {
+  for (const call of calls) {
+    if (typeof call?.function?.arguments === "string") {
+      call.function.arguments = sanitizeToolCallArguments(call.function.arguments);
+    }
+  }
+}
+
 export function enforceToolCallPairing(messages: any[], nativeAnthropic = false): void {
   if (!Array.isArray(messages)) return;
 
-  for (let i = 0; i < messages.length; i++) {
-    const msg = messages[i];
+  for (const [index, msg] of messages.entries()) {
     if (!msg || typeof msg !== "object") continue;
-
-    // Case 1: OpenAI tool result message (role === "tool")
     if (msg.role === "tool") {
-      const toolCallId = msg.tool_call_id;
-      let prevAssistant: any = null;
-      for (let j = i - 1; j >= 0; j--) {
-        if (messages[j]?.role === "tool") continue;
-        if (messages[j]?.role === "assistant") {
-          prevAssistant = messages[j];
-        }
-        break;
-      }
-
-      if (prevAssistant) {
-        if (!Array.isArray(prevAssistant.tool_calls)) {
-          prevAssistant.tool_calls = [];
-        }
-        for (const tc of prevAssistant.tool_calls) {
-          if (tc?.function && typeof tc.function.arguments === "string") {
-            tc.function.arguments = sanitizeToolCallArguments(tc.function.arguments);
-          }
-        }
-        const hasMatchingToolCall = prevAssistant.tool_calls.some(
-          (tc: any) => tc && (tc.id === toolCallId || (!toolCallId && tc.id))
-        );
-        const hasContentToolCalls =
-          Array.isArray(prevAssistant.content) &&
-          prevAssistant.content.some(
-            (b: any) =>
-              b &&
-              typeof b === "object" &&
-              (b.type === "toolCall" || b.type === "tool_use" || b.type === "function_call") &&
-              (b.id === toolCallId || b.tool_call_id === toolCallId || (!toolCallId && (b.id || b.tool_call_id)))
-          );
-        if (!hasMatchingToolCall && !hasContentToolCalls && toolCallId) {
-          prevAssistant.tool_calls.push({
-            id: toolCallId,
-            type: "function",
-            function: {
-              name: msg.name || "tool",
-              arguments: "{}",
-            },
-          });
-        }
-      } else {
-        // Orphaned tool message with no preceding assistant turn: convert to safe plain user message
+      const id = msg.tool_call_id;
+      let previous = index - 1;
+      while (previous >= 0 && messages[previous]?.role === "tool") previous--;
+      const assistant = previous >= 0 ? messages[previous] : undefined;
+      if (assistant?.role !== "assistant") {
         msg.role = "user";
-        if (msg.content === REDACTED_NOTE) {
-          msg.content = REDACTED_NOTE;
-        } else {
-          const contentStr = typeof msg.content === "string" ? msg.content : JSON.stringify(msg.content ?? "");
-          msg.content = `[Tool Result ${toolCallId || ""}]: ${contentStr}`;
-        }
+        if (msg.content !== REDACTED_NOTE) msg.content = orphanedToolResult(id, msg.content);
         delete msg.tool_call_id;
         delete msg.name;
+        continue;
       }
+
+      if (!Array.isArray(assistant.tool_calls)) assistant.tool_calls = [];
+      sanitizeToolCalls(assistant.tool_calls);
+      const inCalls = assistant.tool_calls.some((call: any) => call && (call.id === id || (!id && call.id)));
+      const inContent = Array.isArray(assistant.content) && assistant.content.some((block: any) =>
+        block && typeof block === "object" && ["toolCall", "tool_use", "function_call"].includes(block.type) &&
+        (block.id === id || block.tool_call_id === id || (!id && (block.id || block.tool_call_id))));
+      if (!inCalls && !inContent && id) assistant.tool_calls.push(emptyToolCall(id, msg.name || "tool"));
+      continue;
     }
 
-    // Case 2: Anthropic tool result blocks inside user message ({ type: "tool_result" })
-    if (msg.role === "user" && Array.isArray(msg.content)) {
-      const hasToolResult = msg.content.some((b: any) => b && typeof b === "object" && b.type === "tool_result");
-      if (hasToolResult) {
-        let prevAssistant: any = null;
-        for (let j = i - 1; j >= 0; j--) {
-          if (messages[j]?.role === "assistant") {
-            prevAssistant = messages[j];
-          }
-          break;
-        }
+    if (msg.role !== "user" || !Array.isArray(msg.content)) continue;
+    const assistant = index > 0 ? messages[index - 1] : undefined;
+    for (const [position, block] of msg.content.entries()) {
+      if (!block || typeof block !== "object" || block.type !== "tool_result") continue;
+      const id = block.tool_use_id;
+      if (assistant?.role !== "assistant") {
+        const { content } = block;
+        const redacted = content === REDACTED_NOTE || (Array.isArray(content) && content[0]?.text === REDACTED_NOTE);
+        msg.content[position] = { type: "text", text: redacted ? REDACTED_NOTE : orphanedToolResult(id, content) };
+        continue;
+      }
 
-        for (let bIdx = 0; bIdx < msg.content.length; bIdx++) {
-          const block = msg.content[bIdx];
-          if (block && typeof block === "object" && block.type === "tool_result") {
-            const toolUseId = block.tool_use_id;
-            if (prevAssistant) {
-              const inContent =
-                Array.isArray(prevAssistant.content) &&
-                prevAssistant.content.some(
-                  (b: any) => b && typeof b === "object" && (b.type === "tool_use" || b.type === "toolCall") && b.id === toolUseId
-                );
-              const inToolCalls =
-                Array.isArray(prevAssistant.tool_calls) &&
-                prevAssistant.tool_calls.some((tc: any) => tc && tc.id === toolUseId);
-
-              if (!inContent && !inToolCalls && toolUseId) {
-                if (!Array.isArray(prevAssistant.content)) {
-                  prevAssistant.content = prevAssistant.content ? [{ type: "text", text: String(prevAssistant.content) }] : [];
-                }
-                prevAssistant.content.push({
-                  type: "tool_use",
-                  id: toolUseId,
-                  name: "tool",
-                  input: {},
-                });
-                // OpenCode Anthropic SDK requires native blocks, not a parallel OpenAI tool_calls field.
-                if (!nativeAnthropic) {
-                  if (!Array.isArray(prevAssistant.tool_calls)) prevAssistant.tool_calls = [];
-                  prevAssistant.tool_calls.push({
-                    id: toolUseId,
-                    type: "function",
-                    function: { name: "tool", arguments: "{}" },
-                  });
-                }
-              }
-            } else {
-              // Orphaned tool_result block with no preceding assistant turn: convert to plain text block
-              if (block.content === REDACTED_NOTE || (Array.isArray(block.content) && block.content[0]?.text === REDACTED_NOTE)) {
-                msg.content[bIdx] = {
-                  type: "text",
-                  text: REDACTED_NOTE,
-                };
-              } else {
-                const contentStr = typeof block.content === "string" ? block.content : JSON.stringify(block.content ?? "");
-                msg.content[bIdx] = {
-                  type: "text",
-                  text: `[Tool Result ${toolUseId || ""}]: ${contentStr}`,
-                };
-              }
-            }
-          }
-        }
+      const inContent = Array.isArray(assistant.content) && assistant.content.some((part: any) =>
+        part && typeof part === "object" && ["tool_use", "toolCall"].includes(part.type) && part.id === id);
+      const inCalls = Array.isArray(assistant.tool_calls) && assistant.tool_calls.some((call: any) => call && call.id === id);
+      if (inContent || inCalls || !id) continue;
+      if (!Array.isArray(assistant.content)) {
+        assistant.content = assistant.content ? [{ type: "text", text: String(assistant.content) }] : [];
+      }
+      assistant.content.push({ type: "tool_use", id, name: "tool", input: {} });
+      // The native Anthropic SDK requires tool calls in content only.
+      if (!nativeAnthropic) {
+        if (!Array.isArray(assistant.tool_calls)) assistant.tool_calls = [];
+        assistant.tool_calls.push(emptyToolCall(id));
       }
     }
   }
 }
 
+function replaceBlockedWord(text: string): string {
+  return text.replace(/Ключевое/g, "Главное").replace(/ключевое/g, "главное");
+}
+
 export function sanitizeDeepSeekText(text: string): string {
   if (typeof text !== "string") return text;
-  if (isBinaryDump(text)) return REDACTED_NOTE;
-  // Replace false-positive blocked Russian word in AgentRouter upstream WAF
-  return text.replace(/Ключевое/g, "Главное").replace(/ключевое/g, "главное");
+  return isBinaryDump(text) ? REDACTED_NOTE : replaceBlockedWord(text);
 }
 
 export function cleanContent(text: string): string {
@@ -492,39 +260,24 @@ export function cleanContent(text: string): string {
 }
 
 export function enforceCanonicalRootPrompt(systemPrompt: string | any[] | undefined): string | any[] {
-  if (!systemPrompt) {
-    return CANONICAL_OPENCODE_HEADER;
-  }
-
+  if (!systemPrompt) return CANONICAL_OPENCODE_HEADER;
   if (typeof systemPrompt === "string") {
     const text = systemPrompt.trim();
-    const openCodeHeaderRegex = /(?:You are [^\n\r]*operating inside OpenCode[^\n\r]*\n?|You are (?:opencode|OpenCode)[^\n\r]*\n?)/i;
-
-    if (openCodeHeaderRegex.test(text)) {
-      const match = text.match(openCodeHeaderRegex);
-      if (match && match.index !== undefined && match.index > 0) {
-        const header = match[0].trim();
-        const prefix = text.slice(0, match.index).trim();
-        const rest = text.slice(match.index + match[0].length).trim();
-        return `${header}\n\n${prefix}${rest ? "\n\n" + rest : ""}`;
-      }
-      return text;
-    } else {
-      return `${CANONICAL_OPENCODE_HEADER}\n\n${text}`;
-    }
+    const match = /(?:You are [^\n\r]*operating inside OpenCode[^\n\r]*\n?|You are opencode[^\n\r]*\n?)/i.exec(text);
+    if (!match) return `${CANONICAL_OPENCODE_HEADER}\n\n${text}`;
+    if (match.index === 0) return text;
+    const prefix = text.slice(0, match.index).trim();
+    const rest = text.slice(match.index + match[0].length).trim();
+    return `${match[0].trim()}\n\n${prefix}${rest ? "\n\n" + rest : ""}`;
   }
 
   if (Array.isArray(systemPrompt)) {
-    if (systemPrompt.length === 0) {
-      return [{ type: "text", text: CANONICAL_OPENCODE_HEADER }];
-    }
+    if (!systemPrompt.length) return [{ type: "text", text: CANONICAL_OPENCODE_HEADER }];
     const firstBlock = systemPrompt[0];
-    if (firstBlock && typeof firstBlock.text === "string") {
+    if (typeof firstBlock?.text === "string") {
       firstBlock.text = enforceCanonicalRootPrompt(firstBlock.text) as string;
     }
-    return systemPrompt;
   }
-
   return systemPrompt;
 }
 
@@ -560,21 +313,23 @@ export function fingerprintOf(msg: Record<string, unknown>): string {
 }
 
 export function firstUserAnchor(messages: unknown[]): string {
-  for (const m of messages) {
-    if (isRecord(m) && isHumanUserMessage(m as Record<string, unknown>)) return fingerprintOf(m);
-  }
-  return String(messages.length);
+  const user = messages.find(isHumanUserRecord);
+  return user ? fingerprintOf(user) : String(messages.length);
 }
 
 export function isTextBlock(block: Record<string, unknown>): boolean {
   return block.type === "text" || block.type === "input_text" || block.type === "output_text";
 }
 
+function hasToolResultBlocks(content: unknown): boolean {
+  return Array.isArray(content) && content.some(block => isRecord(block) && block.type === "tool_result");
+}
+
 export function isHumanUserMessage(msg: Record<string, unknown>): boolean {
   if (msg.role !== "user") return false;
   if (typeof msg.content === "string") return true;
   if (Array.isArray(msg.content)) {
-    const hasToolResult = msg.content.some((b) => isRecord(b) && b.type === "tool_result");
+    const hasToolResult = hasToolResultBlocks(msg.content);
     const hasHumanText = msg.content.some(
       (b) =>
         isRecord(b) &&
@@ -591,40 +346,40 @@ export function isHumanUserMessage(msg: Record<string, unknown>): boolean {
 
 export function lastHumanUserIndex(messages: unknown[]): number {
   for (let i = messages.length - 1; i >= 0; i--) {
-    if (isRecord(messages[i]) && isHumanUserMessage(messages[i] as Record<string, unknown>)) {
-      return i;
-    }
+    if (isHumanUserRecord(messages[i])) return i;
   }
   return -1;
+}
+
+function isHumanUserRecord(message: unknown): message is Record<string, unknown> {
+  return isRecord(message) && isHumanUserMessage(message);
+}
+
+function isThinkingBlock(block: Record<string, unknown>): boolean {
+  return block.type === "thinking" || block.type === "reasoning";
+}
+
+function hasVisibleText(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value !== REDACTED_NOTE;
 }
 
 export function hasRedactableText(content: unknown, msg?: Record<string, unknown>): boolean {
   if (msg) {
     if (msg.details && (typeof msg.details === "string" || Object.keys(msg.details).length > 0)) return true;
-    if (typeof (msg as any).reasoning_content === "string" && (msg as any).reasoning_content.trim().length > 0) return true;
-    if (typeof (msg as any).thinking === "string" && (msg as any).thinking.trim().length > 0) return true;
+    if (typeof msg.reasoning_content === "string" && msg.reasoning_content.trim()) return true;
+    if (typeof msg.thinking === "string" && msg.thinking.trim()) return true;
   }
   if (msg?.type === "function_call") return false;
-  if (msg?.type === "function_call_output") return hasRedactableText((msg as any).output);
-  if (typeof content === "string") return content.length > 0 && content !== REDACTED_NOTE;
-  if (Array.isArray(content)) {
-    for (const b of content) {
-      if (!isRecord(b)) continue;
-      if (b.type === "thinking" || b.type === "reasoning") return true;
-      if (isTextBlock(b) && typeof b.text === "string" && b.text.length > 0 && b.text !== REDACTED_NOTE) return true;
-      if (b.type === "tool_result") {
-        if (typeof b.content === "string" && b.content.length > 0 && b.content !== REDACTED_NOTE) return true;
-        if (Array.isArray(b.content)) {
-          for (const c of b.content) {
-            if (isRecord(c) && isTextBlock(c) && typeof c.text === "string" && c.text.length > 0 && c.text !== REDACTED_NOTE) {
-              return true;
-            }
-          }
-        }
-      }
-    }
-  }
-  return false;
+  if (msg?.type === "function_call_output") return hasRedactableText(msg.output);
+  if (!Array.isArray(content)) return hasVisibleText(content);
+  return content.some(block => {
+    if (!isRecord(block)) return false;
+    if (isThinkingBlock(block) || (isTextBlock(block) && hasVisibleText(block.text))) return true;
+    if (block.type !== "tool_result") return false;
+    if (hasVisibleText(block.content)) return true;
+    return Array.isArray(block.content) &&
+      block.content.some(part => isRecord(part) && isTextBlock(part) && hasVisibleText(part.text));
+  });
 }
 
 export function redactBlocks(content: unknown): void {
@@ -633,28 +388,18 @@ export function redactBlocks(content: unknown): void {
     const block = content[idx];
     if (!isRecord(block)) continue;
 
-    // For thinking / reasoning blocks, keep a harmless placeholder rather than deleting,
-    // because thinking models (like DeepSeek) strictly require thinking blocks to be present in multi-turn history
-    if (block.type === "thinking" || block.type === "reasoning") {
-      if (typeof (block as any).thinking === "string") {
-        (block as any).thinking = "Thinking...";
-      }
-      if (typeof (block as any).text === "string") {
-        (block as any).text = "Thinking...";
-      }
-      continue;
-    }
-
-    if (isTextBlock(block) && typeof block.text === "string") {
+    // Reasoning models require these blocks to remain present in history.
+    if (isThinkingBlock(block)) {
+      if (typeof block.thinking === "string") block.thinking = "Thinking...";
+      if (typeof block.text === "string") block.text = "Thinking...";
+    } else if (isTextBlock(block) && typeof block.text === "string") {
       block.text = REDACTED_NOTE;
     } else if (block.type === "tool_result") {
       if (typeof block.content === "string") {
         block.content = REDACTED_NOTE;
       } else if (Array.isArray(block.content)) {
         for (const b of block.content) {
-          if (isRecord(b) && isTextBlock(b) && typeof b.text === "string") {
-            b.text = REDACTED_NOTE;
-          }
+          if (isRecord(b) && isTextBlock(b) && typeof b.text === "string") b.text = REDACTED_NOTE;
         }
       }
     }
@@ -674,34 +419,19 @@ export function redactMessageAt(messages: unknown[], i: number): void {
   const msg = messages[i];
   if (!isRecord(msg)) return;
 
-  // Clear tool result details / raw diffs / attachments
   if ("details" in msg) delete msg.details;
-  // DeepSeek and reasoning models require reasoning_content/thinking to exist in thinking mode.
-  // Never delete them completely; keep a sanitized minimal placeholder.
-  if ("reasoning_content" in msg) {
-    (msg as any).reasoning_content = "Thinking...";
-  }
-  if ("thinking" in msg) {
-    (msg as any).thinking = "Thinking...";
-  }
-
+  if ("reasoning_content" in msg) msg.reasoning_content = "Thinking...";
+  if ("thinking" in msg) msg.thinking = "Thinking...";
   if (msg.type === "function_call_output") {
-    if (typeof (msg as any).output === "string") (msg as any).output = REDACTED_NOTE;
-    else redactBlocks((msg as any).output);
-    return;
-  }
-  if (msg.role === "tool" || msg.role === "toolResult") {
+    if (typeof msg.output === "string") msg.output = REDACTED_NOTE;
+    else redactBlocks(msg.output);
+  } else if (msg.role === "tool" || msg.role === "toolResult") {
     msg.content = REDACTED_NOTE;
-    return;
-  }
-  if (msg.role === "user") {
-    if (typeof msg.content === "string") {
-      msg.content = REDACTED_NOTE;
-    } else if (Array.isArray(msg.content)) {
+  } else if (msg.role === "user") {
+    if (typeof msg.content === "string") msg.content = REDACTED_NOTE;
+    else if (Array.isArray(msg.content)) {
       redactBlocks(msg.content);
-      if (msg.content.length === 0) {
-        msg.content = [{ type: "text", text: REDACTED_NOTE }];
-      }
+      if (msg.content.length === 0) msg.content = [{ type: "text", text: REDACTED_NOTE }];
     }
   }
 }
@@ -733,47 +463,54 @@ export class PoisonRedactionState {
   }
 
   applyPoisonRedaction(payload: Record<string, unknown>): void {
-    const messages = Array.isArray(payload.messages) ? payload.messages : (payload as any).input;
+    const messages = Array.isArray(payload.messages) ? payload.messages : payload.input;
     if (!Array.isArray(messages) || messages.length === 0) return;
 
-    // Prune failed assistant messages carrying error status/text in-place so dead error turns do not linger
     for (let i = messages.length - 1; i >= 0; i--) {
-      const m = messages[i];
-      if (!isRecord(m)) continue;
-      if (m.role === "assistant") {
-        if (m.stopReason === "error") {
-          messages.splice(i, 1);
-        } else if (typeof m.content === "string" && WAF_BLOCK_RE.test(m.content)) {
-          messages.splice(i, 1);
-        }
+      const message = messages[i];
+      if (isRecord(message) && message.role === "assistant" && (message.stopReason === "error" ||
+        (typeof message.content === "string" && WAF_BLOCK_RE.test(message.content)))) {
+        messages.splice(i, 1);
       }
     }
 
     const fps = messages.map((m) => (isRecord(m) ? fingerprintOf(m) : ""));
-
     const anchor = firstUserAnchor(messages);
     if (anchor !== this.sessionAnchor) {
       this.sessionAnchor = anchor;
-      for (const fp of this.redactSet) {
-        if (!fps.includes(fp)) {
-          this.redactSet.delete(fp);
-        }
-      }
+      for (const fp of this.redactSet) if (!fps.includes(fp)) this.redactSet.delete(fp);
       this.exhausted = false;
       this.wafNotified = false;
     }
 
-    if (this.redactSet.size > 0 && !fps.some((fp) => fp && this.redactSet.has(fp))) {
-      this.redactSet.clear();
-    }
+    if (this.redactSet.size > 0 && !fps.some(fp => fp && this.redactSet.has(fp))) this.redactSet.clear();
 
     const lastHumanUser = lastHumanUserIndex(messages);
-
-    for (let i = 0; i < messages.length; i++) {
-      if (i === lastHumanUser) continue;
-      if (!isRecord(messages[i]) || !isHideable(messages[i] as Record<string, unknown>)) continue;
-      if (this.redactSet.has(fps[i])) redactMessageAt(messages, i);
+    const isOlderHideable = (message: unknown, index: number) =>
+      index !== lastHumanUser && isRecord(message) && isHideable(message);
+    for (const [index, message] of messages.entries()) {
+      if (isOlderHideable(message, index) && this.redactSet.has(fps[index])) redactMessageAt(messages, index);
     }
+
+    const mark = (index: number) => {
+      this.redactSet.add(fps[index]);
+      redactMessageAt(messages, index);
+    };
+    const redactOlder = (userTurns: boolean, newestOnly = false) => {
+      let redacted = false;
+      for (let offset = 0; offset < messages.length; offset++) {
+        const index = newestOnly ? messages.length - 1 - offset : offset;
+        const message = messages[index];
+        if (!isOlderHideable(message, index) || (message.role === "user") !== userTurns) continue;
+        if (this.redactSet.has(fps[index])) continue;
+        this.redactSet.add(fps[index]);
+        if (!hasRedactableText(message.content, message)) continue;
+        redactMessageAt(messages, index);
+        redacted = true;
+        if (newestOnly) break;
+      }
+      return redacted;
+    };
 
     if (this.escalatePending) {
       this.escalatePending = false;
@@ -781,450 +518,227 @@ export class PoisonRedactionState {
       this.isSensitiveBlock = false;
 
       if (sensitive) {
-        // Sensitive words / content-blocked detected:
-        // 1. Immediately sweep and redact ANY binary dumps anywhere in history
-        for (let i = 0; i < messages.length; i++) {
-          if (!isRecord(messages[i])) continue;
-          const m = messages[i] as Record<string, unknown>;
-          let hasBinary = false;
-          if (typeof m.content === "string" && isBinaryDump(m.content)) hasBinary = true;
-          if (Array.isArray(m.content)) {
-            for (const b of m.content) {
-              if (isRecord(b)) {
-                if (typeof b.text === "string" && isBinaryDump(b.text)) hasBinary = true;
-                if (typeof b.content === "string" && isBinaryDump(b.content)) hasBinary = true;
-              }
-            }
-          }
-          if (i !== lastHumanUser && hasBinary && isHideable(m)) {
-            this.redactSet.add(fps[i]);
-            redactMessageAt(messages, i);
-          }
+        // Remove old binary dumps, then up to four recent tool results.
+        for (const [index, message] of messages.entries()) {
+          if (!isOlderHideable(message, index)) continue;
+          const { content } = message;
+          const hasBinary = isBinaryDump(content) || (Array.isArray(content) && content.some(block =>
+            isRecord(block) && (isBinaryDump(block.text as string) || isBinaryDump(block.content as string))));
+          if (hasBinary) mark(index);
         }
 
-        // 2. Neutralize the most recent tool result(s) searching backwards
-        let toolsRedactedCount = 0;
-        for (let i = messages.length - 1; i >= 0; i--) {
-          if (!isRecord(messages[i])) continue;
-          const m = messages[i] as Record<string, unknown>;
-          const isToolMsg =
-            m.role === "tool" ||
-            m.role === "toolResult" ||
-            m.type === "function_call_output" ||
-            (m.role === "user" && Array.isArray(m.content) && m.content.some((b) => isRecord(b) && b.type === "tool_result"));
-
-          if (isToolMsg && !this.redactSet.has(fps[i]) && hasRedactableText(m.content, m)) {
-            this.redactSet.add(fps[i]);
-            redactMessageAt(messages, i);
-            toolsRedactedCount++;
-            if (toolsRedactedCount >= 4) break;
-          }
+        let toolsRedacted = 0;
+        for (let index = messages.length - 1; index >= 0 && toolsRedacted < 4; index--) {
+          const message = messages[index];
+          if (!isRecord(message) || this.redactSet.has(fps[index])) continue;
+          const { role, type, content } = message;
+          const toolResult = role === "tool" || role === "toolResult" || type === "function_call_output" ||
+            (role === "user" && hasToolResultBlocks(content));
+          if (!toolResult || !hasRedactableText(content, message)) continue;
+          mark(index);
+          toolsRedacted++;
         }
-        // If no tool turns were left to redact, redact older user turns one by one (searching backwards, excluding lastHumanUser)
-        if (toolsRedactedCount === 0) {
-          for (let i = messages.length - 1; i >= 0; i--) {
-            if (i === lastHumanUser) continue;
-            if (!isRecord(messages[i])) continue;
-            const m = messages[i] as Record<string, unknown>;
-            if (m.role !== "user" || !isHideable(m)) continue;
-            if (this.redactSet.has(fps[i])) continue;
-            this.redactSet.add(fps[i]);
-            if (hasRedactableText(m.content, m)) {
-              redactMessageAt(messages, i);
-              break;
-            }
-          }
-        }
-      } else {
-        // Language ratio block: Stage 1 older user turns, Stage 2 assistant & tool
-        let anyRedacted = false;
-        for (let i = 0; i < messages.length; i++) {
-          if (i === lastHumanUser) continue;
-          if (!isRecord(messages[i])) continue;
-          const m = messages[i] as Record<string, unknown>;
-          if (m.role !== "user") continue;
-          if (this.redactSet.has(fps[i])) continue;
-          this.redactSet.add(fps[i]);
-          if (hasRedactableText(m.content, m)) {
-            redactMessageAt(messages, i);
-            anyRedacted = true;
-          }
-        }
-        if (!anyRedacted) {
-          for (let i = 0; i < messages.length; i++) {
-            if (i === lastHumanUser) continue;
-            if (!isRecord(messages[i])) continue;
-            const m = messages[i] as Record<string, unknown>;
-            if (!isHideable(m) || m.role === "user") continue;
-            if (this.redactSet.has(fps[i])) continue;
-            this.redactSet.add(fps[i]);
-            if (hasRedactableText(m.content, m)) {
-              redactMessageAt(messages, i);
-              anyRedacted = true;
-            }
-          }
-        }
-      }
+        if (toolsRedacted === 0) redactOlder(true, true);
+      } else if (!redactOlder(true)) redactOlder(false);
     }
 
-    // Exhausted if there are no more hideable messages left to redact other than lastHumanUser
-    this.exhausted = true;
-    for (let i = 0; i < messages.length; i++) {
-      if (i === lastHumanUser) continue;
-      if (!isRecord(messages[i]) || !isHideable(messages[i] as Record<string, unknown>)) continue;
-      if (!this.redactSet.has(fps[i])) {
-        this.exhausted = false;
-        break;
-      }
+    this.exhausted = !messages.some((message, index) => isOlderHideable(message, index) && !this.redactSet.has(fps[index]));
+  }
+}
+
+function* messageTextParts(message: Json): IterableIterator<[Json, "text" | "content"]> {
+  if (typeof message.content === "string") yield [message, "content"];
+  else if (Array.isArray(message.content)) {
+    for (const block of message.content) {
+      if (block && typeof block === "object" && typeof block.text === "string") yield [block, "text"];
     }
   }
 }
 
-export function isCompactionPayload(payload: Record<string, unknown>): boolean {
-  if (
-    typeof payload.system === "string" &&
-    (payload.system.includes("summarization assistant") || payload.system.includes("context summarization"))
-  ) {
-    return true;
-  }
+const COMPACTION_ROLE_TEXT = /summarization assistant|context summarization/;
+const COMPACTION_SUMMARY_TEXT = /The messages above are a conversation to summarize|This is the PREFIX of a turn that was too large to keep/;
 
-  const messages = Array.isArray(payload.messages) ? payload.messages : (payload as any).input;
+function isCompactionText(text: string): boolean {
+  return (text.includes("<conversation>") && text.includes("</conversation>")) ||
+    (text.includes("# Conversation") && text.includes("# Instructions")) || COMPACTION_SUMMARY_TEXT.test(text);
+}
+
+export function isCompactionPayload(payload: Record<string, unknown>): boolean {
+  if (typeof payload.system === "string" && COMPACTION_ROLE_TEXT.test(payload.system)) return true;
+  const messages = Array.isArray(payload.messages) ? payload.messages : payload.input;
   if (!Array.isArray(messages)) return false;
 
-  for (const m of messages) {
-    if (!m || typeof m !== "object") continue;
-    const role = (m as any).role;
-    const content = (m as any).content;
-
-    if (role === "system" || role === "developer") {
-      const text =
-        typeof content === "string"
-          ? content
-          : Array.isArray(content)
-          ? content.map((b: any) => b?.text || "").join(" ")
-          : "";
-      if (text.includes("summarization assistant") || text.includes("context summarization")) {
-        return true;
-      }
+  for (const msg of messages) {
+    if (!msg || typeof msg !== "object") continue;
+    if (msg.role === "system" || msg.role === "developer") {
+      const { content } = msg;
+      const text = Array.isArray(content) ? content.map(block => block?.text || "").join(" ") : content;
+      if (typeof text === "string" && COMPACTION_ROLE_TEXT.test(text)) return true;
     }
-
-    if (typeof content === "string") {
-      if (
-        (content.includes("<conversation>") && content.includes("</conversation>")) ||
-        (content.includes("# Conversation") && content.includes("# Instructions")) ||
-        content.includes("The messages above are a conversation to summarize") ||
-        content.includes("This is the PREFIX of a turn that was too large to keep")
-      ) {
-        return true;
-      }
-    } else if (Array.isArray(content)) {
-      for (const b of content) {
-        if (b && typeof b === "object" && typeof b.text === "string") {
-          if (
-            (b.text.includes("<conversation>") && b.text.includes("</conversation>")) ||
-            (b.text.includes("# Conversation") && b.text.includes("# Instructions")) ||
-            b.text.includes("The messages above are a conversation to summarize") ||
-            b.text.includes("This is the PREFIX of a turn that was too large to keep")
-          ) {
-            return true;
-          }
-        }
-      }
+    for (const [part, field] of messageTextParts(msg)) {
+      if (isCompactionText(part[field])) return true;
     }
   }
-
   return false;
 }
 
 export function cleanSerializedConversation(inner: string): string {
-  // Split on block boundaries: [User]:, [Assistant thinking]:, [Assistant]:, [Assistant tool calls]:, [Tool result]:
-  const blockRegex = /(?:^|\n+)(?=\[(?:User|Assistant thinking|Assistant|Assistant tool calls|Tool result)\]:)/;
-  const blocks = inner.split(blockRegex);
+  const blocks = inner.split(/(?:^|\n+)(?=\[(?:User|Assistant thinking|Assistant|Assistant tool calls|Tool result)\]:)/);
   const out: string[] = [];
-
   for (const rawBlock of blocks) {
     const block = rawBlock.trim();
-    if (!block) continue;
-
-    // 1. Drop thinking blocks completely — thinking is scratchpad, wastes tokens, and contains sensitive reasoning tokens
-    if (block.startsWith("[Assistant thinking]:")) {
-      continue;
-    }
-
-    // 2. Neutralize tool results — replace raw dumped files, scraped web pages, tokens, and diffs with clean placeholder
-    if (block.startsWith("[Tool result]:")) {
-      out.push("[Tool result]: [Content withheld by local policy]");
-      continue;
-    }
-
-    // 3. Neutralize tool call arguments — keep tool name and signature clean without massive payload dumps
-    if (block.startsWith("[Assistant tool calls]:")) {
-      const stripped = block.replace(/\([\s\S]*?\)(?=;\s*|$)/g, "()");
-      out.push(stripped);
-      continue;
-    }
-
-    // 4. Drop assistant messages that were WAF error dumps
-    if (block.startsWith("[Assistant]:")) {
-      if (WAF_BLOCK_RE.test(block)) {
-        continue;
-      }
-      out.push(block);
-      continue;
-    }
-
-    out.push(block);
+    if (!block || block.startsWith("[Assistant thinking]:")) continue;
+    if (block.startsWith("[Assistant]:") && WAF_BLOCK_RE.test(block)) continue;
+    if (block.startsWith("[Tool result]:")) out.push("[Tool result]: [Content withheld by local policy]");
+    else if (block.startsWith("[Assistant tool calls]:")) out.push(block.replace(/\([\s\S]*?\)(?=;\s*|$)/g, "()"));
+    else out.push(block);
   }
-
-  let res = out.join("\n\n");
-  res = sanitizeDeepSeekText(res);
-  return res;
+  return sanitizeDeepSeekText(out.join("\n\n"));
 }
 
 export function sanitizeCompactionText(text: string): string {
-  // Format 1: <conversation>...</conversation> (Standard compaction & branch summary)
   if (text.includes("<conversation>")) {
-    text = text.replace(/<conversation>([\s\S]*?)<\/conversation>/g, (_m, inner) => {
-      return `<conversation>\n${cleanSerializedConversation(inner)}\n</conversation>`;
-    });
+    text = text.replace(/<conversation>([\s\S]*?)<\/conversation>/g,
+      (_match, inner) => `<conversation>\n${cleanSerializedConversation(inner)}\n</conversation>`);
   }
-
-  // Format 2: # Conversation ... # Instructions (Split-turn prefix summary)
   if (text.includes("# Conversation")) {
-    text = text.replace(/# Conversation([\s\S]*?)(?=# Instructions|$)/g, (_m, inner) => {
-      return `# Conversation\n${cleanSerializedConversation(inner)}\n\n`;
-    });
+    text = text.replace(/# Conversation([\s\S]*?)(?=# Instructions|$)/g,
+      (_match, inner) => `# Conversation\n${cleanSerializedConversation(inner)}\n\n`);
   }
-
-  // Format 3: Clean <previous-summary> if present
   if (text.includes("<previous-summary>")) {
-    text = text.replace(/<previous-summary>([\s\S]*?)<\/previous-summary>/g, (_m, inner) => {
-      let cleaned = inner.replace(/Error: 500: \{"message":"sensitive words detected[\s\S]*?}/gi, "");
-      cleaned = cleaned.replace(/sensitive[_ ]words?[_ ]detected|content-blocked/gi, "");
-      cleaned = sanitizeDeepSeekText(cleaned);
-      return `<previous-summary>${cleaned}</previous-summary>`;
+    text = text.replace(/<previous-summary>([\s\S]*?)<\/previous-summary>/g, (_match, inner: string) => {
+      const cleaned = inner.replace(/Error: 500: \{"message":"sensitive words detected[\s\S]*?}/gi, "")
+        .replace(/sensitive[_ ]words?[_ ]detected|content-blocked/gi, "");
+      return `<previous-summary>${sanitizeDeepSeekText(cleaned)}</previous-summary>`;
     });
   }
-
   return text;
 }
 
 export function sanitizeCompactionPayload(payload: Record<string, unknown>): boolean {
-  const messages = Array.isArray(payload.messages) ? payload.messages : (payload as any).input;
-  if (!Array.isArray(messages) || messages.length === 0) return false;
+  const messages = Array.isArray(payload.messages) ? payload.messages : payload.input;
+  if (!Array.isArray(messages)) return false;
 
   let sanitized = false;
   for (const msg of messages) {
     if (!msg || typeof msg !== "object") continue;
-
-    if (typeof msg.content === "string") {
-      if (
-        msg.content.includes("<conversation>") ||
-        msg.content.includes("# Conversation") ||
-        msg.content.includes("<previous-summary>")
-      ) {
-        msg.content = sanitizeCompactionText(msg.content);
-        sanitized = true;
-      }
-    } else if (Array.isArray(msg.content)) {
-      for (const block of msg.content) {
-        if (block && typeof block === "object" && typeof block.text === "string") {
-          if (
-            block.text.includes("<conversation>") ||
-            block.text.includes("# Conversation") ||
-            block.text.includes("<previous-summary>")
-          ) {
-            block.text = sanitizeCompactionText(block.text);
-            sanitized = true;
-          }
-        }
-      }
+    for (const [part, field] of messageTextParts(msg)) {
+      const text = part[field] as string;
+      if (!/<conversation>|# Conversation|<previous-summary>/.test(text)) continue;
+      part[field] = sanitizeCompactionText(text);
+      sanitized = true;
     }
   }
-
   return sanitized;
+}
+
+function hasToolCalls(message: Json): boolean {
+  return Array.isArray(message.tool_calls) && message.tool_calls.length > 0;
+}
+
+function discardAssistantTurn(message: Json): boolean {
+  const { content } = message;
+  const hasCalls = hasToolCalls(message);
+  const hasToolBlocks = Array.isArray(content) && content.some(block =>
+    block && typeof block === "object" && ["tool_use", "tool_call"].includes(block.type));
+  const empty = !content || (Array.isArray(content) && content.every(block =>
+    block && typeof block === "object" && ["text", "input_text"].includes(block.type) &&
+    (!block.text || block.text.trim() === "")));
+  const hasReasoning = typeof message.reasoning_content === "string" && message.reasoning_content.trim().length > 0;
+  return message.stopReason === "error" || (message.stopReason === "aborted" && empty) ||
+    (typeof content === "string" && WAF_BLOCK_RE.test(content)) ||
+    (empty && !hasCalls && !hasToolBlocks && !hasReasoning);
+}
+
+const isToolCallBlock = (part: any) => part && typeof part === "object" &&
+  ["toolCall", "tool_use", "function_call"].includes(part.type);
+
+function normalizeAssistant(message: Json, isDeepSeek: boolean): void {
+  const { content } = message;
+  const hasCalls = hasToolCalls(message);
+  const isToolTurn = hasCalls || (Array.isArray(content) && content.some(isToolCallBlock));
+  const thinking: string[] = [];
+  let text = typeof content === "string" ? content : "";
+
+  if (Array.isArray(content)) {
+    const calls = [];
+    const remaining = [];
+    for (const part of content) {
+      if (part && typeof part === "object" && ["thinking", "reasoning"].includes(part.type)) {
+        const raw = typeof part.thinking === "string" ? part.thinking : part.text;
+        if (typeof raw === "string" && raw.trim()) thinking.push(raw.trim());
+      } else if (isToolCallBlock(part)) {
+        calls.push({
+          id: part.id || part.tool_call_id || `call_${Math.random().toString(36).slice(2, 9)}`,
+          type: "function",
+          function: {
+            name: part.name || part.function?.name || "tool",
+            arguments: typeof part.arguments === "string" ? part.arguments : JSON.stringify(part.arguments ?? {}),
+          },
+        });
+      } else remaining.push(part);
+    }
+    if (calls.length > 0 && !hasCalls) message.tool_calls = calls;
+    if (remaining.length === 1 && remaining[0].type === "text") text = remaining[0].text || "";
+    else text = remaining.map(part => typeof part === "string" ? part : part?.text || "").filter(Boolean).join("\n");
+  }
+
+  const hadReasoning = typeof message.reasoning_content === "string";
+  const fallback = isToolTurn ? "Executing tools..." : hadReasoning && isDeepSeek ? "Thinking..." : undefined;
+  const reasoning = (hadReasoning && message.reasoning_content.trim()) || thinking.join("\n").trim() || fallback;
+  if (reasoning) message.reasoning_content = reasoning;
+  else delete message.reasoning_content;
+
+  if (text && text.includes("[Tool Call]:")) text = text.replace(/\[Tool Call\]:[^\n]+(\n|$)/g, "").trim();
+  message.content = text;
+  if (isDeepSeek && (!text || text.trim() === "") && !isToolTurn) message.content = "[Interrupted]";
+}
+
+function sanitizeDeepSeekMessage(message: Json): void {
+  if (typeof message.content === "string") message.content = sanitizeDeepSeekText(message.content);
+  else if (Array.isArray(message.content)) {
+    for (const block of message.content) {
+      if (!block || typeof block !== "object") continue;
+      if (typeof block.text === "string") block.text = sanitizeDeepSeekText(block.text);
+      if (typeof block.content === "string") block.content = sanitizeDeepSeekText(block.content);
+      else if (Array.isArray(block.content)) {
+        for (const sub of block.content) {
+          if (sub && typeof sub === "object" && typeof sub.text === "string") sub.text = sanitizeDeepSeekText(sub.text);
+        }
+      }
+      if (typeof block.thinking === "string") block.thinking = sanitizeDeepSeekText(block.thinking);
+    }
+  }
+  if (Array.isArray(message.tool_calls)) sanitizeToolCalls(message.tool_calls);
+  if (message.role !== "assistant") return;
+
+  const hasTools = hasToolCalls(message);
+  const fallback = hasTools ? "Executing tools..." : "Thinking...";
+  if (message.reasoning_content && typeof message.reasoning_content === "string") {
+    message.reasoning_content = sanitizeDeepSeekText(message.reasoning_content).trim() || fallback;
+  } else if (hasTools) message.reasoning_content = fallback;
+  else delete message.reasoning_content;
 }
 
 export function normalizeMessagesForAgentRouter(messages: any[], isDeepSeek: boolean = false): void {
   if (!Array.isArray(messages)) return;
-  // Reviewed correction: binary-output heuristics must never omit the current user's request.
+  // Keep the current user's input intact when normalizing history.
   const latestUser = messages[lastHumanUserIndex(messages)];
   const latestContent = latestUser ? structuredClone(latestUser.content) : undefined;
 
-  // Prune poisoned/failed assistant turns globally across all models (e.g. prior 402 quota failure, network errors, empty turns)
   for (let i = messages.length - 1; i >= 0; i--) {
-    const msg = messages[i];
-    if (!msg || typeof msg !== "object") continue;
-    if (msg.role === "assistant") {
-      const hasToolCalls = Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0;
-      const hasToolUseBlocks =
-        Array.isArray(msg.content) &&
-        msg.content.some((b: any) => b && typeof b === "object" && (b.type === "tool_use" || b.type === "tool_call"));
-      const hasTools = hasToolCalls || hasToolUseBlocks;
-      const isEmptyContent =
-        !msg.content ||
-        msg.content === "" ||
-        (Array.isArray(msg.content) && (
-          msg.content.length === 0 ||
-          msg.content.every((b: any) => b && typeof b === "object" && (b.type === "text" || b.type === "input_text") && (!b.text || b.text.trim() === ""))
-        ));
-
-      const hasValidRc = typeof msg.reasoning_content === "string" && msg.reasoning_content.trim().length > 0;
-      if (
-        msg.stopReason === "error" ||
-        (msg.stopReason === "aborted" && isEmptyContent) ||
-        (typeof msg.content === "string" && WAF_BLOCK_RE.test(msg.content)) ||
-        (isEmptyContent && !hasTools && !hasValidRc)
-      ) {
-        messages.splice(i, 1);
-      }
+    const message = messages[i];
+    if (message && typeof message === "object" && message.role === "assistant" && discardAssistantTurn(message)) {
+      messages.splice(i, 1);
     }
   }
-
   enforceToolCallPairing(messages);
-
-
-  for (const msg of messages) {
-    if (!msg || typeof msg !== "object") continue;
-    if (msg.role === "developer") {
-      msg.role = "system";
-    }
-    if (msg.role === "assistant") {
-      let extractedThinking: string | undefined;
-
-      const hasToolCalls = Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0;
-      const hasContentToolCalls =
-        Array.isArray(msg.content) &&
-        msg.content.some(
-          (b: any) => b && typeof b === "object" && (b.type === "toolCall" || b.type === "tool_use" || b.type === "function_call")
-        );
-      const isToolTurn = hasToolCalls || hasContentToolCalls;
-
-      let textContent = "";
-
-      if (Array.isArray(msg.content)) {
-        const thinkingParts: string[] = [];
-        const nonThinkingParts: any[] = [];
-        const convertedToolCalls: any[] = [];
-
-        for (const part of msg.content) {
-          if (part && typeof part === "object") {
-            if (part.type === "thinking" || part.type === "reasoning") {
-              const text = typeof part.thinking === "string" ? part.thinking.trim() : typeof part.text === "string" ? part.text.trim() : "";
-              if (text.length > 0) thinkingParts.push(text);
-            } else if (part.type === "toolCall" || part.type === "tool_use" || part.type === "function_call") {
-              convertedToolCalls.push({
-                id: part.id || part.tool_call_id || `call_${Math.random().toString(36).slice(2, 9)}`,
-                type: "function",
-                function: {
-                  name: part.name || part.function?.name || "tool",
-                  arguments: typeof part.arguments === "string" ? part.arguments : JSON.stringify(part.arguments ?? {}),
-                },
-              });
-            } else {
-              nonThinkingParts.push(part);
-            }
-          } else {
-            nonThinkingParts.push(part);
-          }
-        }
-
-        if (convertedToolCalls.length > 0) {
-          if (!Array.isArray(msg.tool_calls) || msg.tool_calls.length === 0) {
-            msg.tool_calls = convertedToolCalls;
-          }
-        }
-
-        if (thinkingParts.length > 0) {
-          extractedThinking = thinkingParts.join("\n");
-        }
-
-        if (nonThinkingParts.length === 1 && nonThinkingParts[0].type === "text") {
-          textContent = nonThinkingParts[0].text || "";
-        } else if (nonThinkingParts.length > 0) {
-          textContent = nonThinkingParts
-            .map((p) => (typeof p === "string" ? p : p?.text || ""))
-            .filter(Boolean)
-            .join("\n");
-        }
-      } else if (typeof msg.content === "string") {
-        textContent = msg.content;
-      }
-
-      const hadRc = typeof msg.reasoning_content === "string";
-      const hasValidRc = hadRc && msg.reasoning_content.trim().length > 0;
-      const validRc = hasValidRc ? msg.reasoning_content.trim() : undefined;
-      const validExtracted = typeof extractedThinking === "string" && extractedThinking.trim().length > 0 ? extractedThinking.trim() : undefined;
-      const fallbackReasoning = isToolTurn ? "Executing tools..." : (hadRc && isDeepSeek ? "Thinking..." : undefined);
-      const reasoning = validRc || validExtracted || fallbackReasoning;
-
-      if (reasoning) {
-        msg.reasoning_content = reasoning;
-      } else {
-        delete msg.reasoning_content;
-      }
-
-      if (textContent && textContent.includes("[Tool Call]:")) {
-        textContent = textContent.replace(/\[Tool Call\]:[^\n]+(\n|$)/g, "").trim();
-      }
-
-      msg.content = textContent;
-      if (isDeepSeek && (!msg.content || msg.content.trim() === "") && !isToolTurn) {
-        msg.content = "[Interrupted]";
-      }
-    }
-
-    if (isDeepSeek) {
-      if (typeof msg.content === "string") {
-        msg.content = sanitizeDeepSeekText(msg.content);
-      } else if (Array.isArray(msg.content)) {
-        for (const block of msg.content) {
-          if (block && typeof block === "object") {
-            if (typeof block.text === "string") {
-              block.text = sanitizeDeepSeekText(block.text);
-            }
-            if (typeof block.content === "string") {
-              block.content = sanitizeDeepSeekText(block.content);
-            } else if (Array.isArray(block.content)) {
-              for (const sub of block.content) {
-                if (sub && typeof sub === "object" && typeof sub.text === "string") {
-                  sub.text = sanitizeDeepSeekText(sub.text);
-                }
-              }
-            }
-            if (typeof block.thinking === "string") {
-              block.thinking = sanitizeDeepSeekText(block.thinking);
-            }
-          }
-        }
-      }
-      if (Array.isArray(msg.tool_calls)) {
-        for (const tc of msg.tool_calls) {
-          if (tc?.function && typeof tc.function.arguments === "string") {
-            tc.function.arguments = sanitizeToolCallArguments(tc.function.arguments);
-          }
-        }
-      }
-      if (msg.role === "assistant") {
-        const hasTools = (Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0);
-        if (msg.reasoning_content && typeof msg.reasoning_content === "string") {
-          msg.reasoning_content = sanitizeDeepSeekText(msg.reasoning_content).trim();
-          if (msg.reasoning_content.length === 0) {
-            if (hasTools) {
-              msg.reasoning_content = "Executing tools...";
-            } else {
-              msg.reasoning_content = "Thinking...";
-            }
-          }
-        } else if (hasTools) {
-          msg.reasoning_content = "Executing tools...";
-        } else {
-          delete msg.reasoning_content;
-        }
-      }
-    }
+  for (const message of messages) {
+    if (!message || typeof message !== "object") continue;
+    if (message.role === "developer") message.role = "system";
+    if (message.role === "assistant") normalizeAssistant(message, isDeepSeek);
+    if (isDeepSeek) sanitizeDeepSeekMessage(message);
   }
-
   enforceToolCallPairing(messages);
   if (latestUser) latestUser.content = latestContent;
 }
@@ -1232,149 +746,70 @@ export function normalizeMessagesForAgentRouter(messages: any[], isDeepSeek: boo
 export function frameUserTurnsForDeepSeek(messages: any[]): void {
   if (!Array.isArray(messages)) return;
   const latestUser = messages[lastHumanUserIndex(messages)];
-  for (const msg of messages) {
-    if (!msg || typeof msg !== "object") continue;
-    if (msg.role !== "user") continue;
-    if (msg === latestUser) {
-      // Keep the stable preamble while preserving the user's exact text.
-      const prefix = (text: string) => {
-        const cleaned = text.replace(/Ключевое/g, "Главное").replace(/ключевое/g, "главное");
-        return cleaned.startsWith(LANGUAGE_PREAMBLE) ? cleaned : `${LANGUAGE_PREAMBLE}\n\n${cleaned}`;
-      };
-      if (typeof msg.content === "string") msg.content = prefix(msg.content);
-      else if (Array.isArray(msg.content)) {
-        const block = msg.content.find((b: any) => b && (b.type === "text" || b.type === "input_text") && typeof b.text === "string");
-        if (block) block.text = prefix(block.text);
-      }
+  for (const message of messages) {
+    if (!message || typeof message !== "object" || message.role !== "user") continue;
+    const latest = message === latestUser;
+    const frame = (text: string, block = false) => {
+      const cleaned = latest
+        ? replaceBlockedWord(text)
+        : sanitizeDeepSeekText(cleanContent(text));
+      if (cleaned.startsWith(LANGUAGE_PREAMBLE) || (!latest && cleaned === REDACTED_NOTE)) return cleaned;
+      if (!cleaned && !latest && !block) return LANGUAGE_PREAMBLE;
+      return `${LANGUAGE_PREAMBLE}\n\n${cleaned}`;
+    };
+    if (typeof message.content === "string") {
+      message.content = frame(message.content);
       continue;
     }
-
-    if (typeof msg.content === "string") {
-      const cleaned = sanitizeDeepSeekText(cleanContent(msg.content));
-      if (cleaned === REDACTED_NOTE) {
-        msg.content = REDACTED_NOTE;
-        continue;
-      }
-      if (!cleaned.startsWith(LANGUAGE_PREAMBLE)) {
-        msg.content = cleaned ? `${LANGUAGE_PREAMBLE}\n\n${cleaned}` : LANGUAGE_PREAMBLE;
-      } else {
-        msg.content = cleaned;
-      }
-    } else if (Array.isArray(msg.content)) {
-      if (msg.content.length === 0) {
-        msg.content.push({ type: "text", text: LANGUAGE_PREAMBLE });
-      } else {
-        const first = msg.content[0];
-        if (first && typeof first === "object" && first.type === "tool_result") {
-          continue;
-        }
-        let added = false;
-        for (const block of msg.content) {
-          if (block && typeof block === "object" && (block.type === "text" || block.type === "input_text")) {
-            if (typeof block.text === "string") {
-              const cleaned = sanitizeDeepSeekText(cleanContent(block.text));
-              if (cleaned === REDACTED_NOTE) {
-                block.text = REDACTED_NOTE;
-                added = true;
-                break;
-              }
-              if (!cleaned.startsWith(LANGUAGE_PREAMBLE)) {
-                block.text = `${LANGUAGE_PREAMBLE}\n\n${cleaned}`;
-              } else {
-                block.text = cleaned;
-              }
-              added = true;
-              break;
-            }
-          }
-        }
-        if (!added && msg.content.length > 0 && msg.content[0].type !== "tool_result") {
-          msg.content.unshift({ type: "text", text: LANGUAGE_PREAMBLE });
-        }
-      }
+    if (!Array.isArray(message.content)) continue;
+    const first = message.content[0];
+    if (!latest && first && typeof first === "object" && first.type === "tool_result") continue;
+    const block = message.content.find((part: any) => part && (latest || typeof part === "object") &&
+      (part.type === "text" || part.type === "input_text") && typeof part.text === "string");
+    if (block) block.text = frame(block.text, true);
+    else if (!latest && (!message.content.length || first.type !== "tool_result")) {
+      message.content.unshift({ type: "text", text: LANGUAGE_PREAMBLE });
     }
   }
 }
 
 export function extractCookieFromResponse(res: Response): string | null {
   try {
-    const rawSetCookie = res.headers.get("set-cookie");
-    if (rawSetCookie) {
-      const match = rawSetCookie.match(/(acw_tc=[^;]+)/i);
-      if (match) {
-        return match[1];
-      }
-    }
-  } catch {}
-  return null;
+    return res.headers.get("set-cookie")?.match(/(acw_tc=[^;]+)/i)?.[1] ?? null;
+  } catch { return null; }
+}
+
+function headerMatches(key: unknown, lowerName: string): boolean {
+  return typeof key === "string" && key.toLowerCase() === lowerName;
 }
 
 export function attachCookieToHeaders(headers: unknown, cookieStr: string): void {
   if (!headers || !cookieStr) return;
+  const append = (existing: string) => `${existing}; ${cookieStr}`;
+  const cookieName = cookieStr.split("=")[0];
   if (headers instanceof Headers) {
     const existing = headers.get("cookie");
-    if (!existing) {
-      headers.set("cookie", cookieStr);
-    } else if (!existing.includes(cookieStr.split("=")[0])) {
-      headers.set("cookie", `${existing}; ${cookieStr}`);
-    }
-    return;
-  }
-  if (Array.isArray(headers)) {
-    let found = false;
-    for (const pair of headers) {
-      if (typeof pair[0] === "string" && pair[0].toLowerCase() === "cookie") {
-        found = true;
-        if (!pair[1].includes(cookieStr.split("=")[0])) {
-          pair[1] = `${pair[1]}; ${cookieStr}`;
-        }
-        break;
-      }
-    }
-    if (!found) {
-      headers.push(["Cookie", cookieStr]);
-    }
-    return;
-  }
-  if (typeof headers === "object") {
-    let found = false;
-    for (const [k, v] of Object.entries(headers)) {
-      if (k.toLowerCase() === "cookie") {
-        found = true;
-        if (typeof v === "string" && !v.includes(cookieStr.split("=")[0])) {
-          (headers as any)[k] = `${v}; ${cookieStr}`;
-        }
-        break;
-      }
-    }
-    if (!found) {
-      (headers as any)["Cookie"] = cookieStr;
-    }
+    if (!existing) headers.set("cookie", cookieStr);
+    else if (!existing.includes(cookieName)) headers.set("cookie", append(existing));
+  } else if (Array.isArray(headers)) {
+    const pair = headers.find(entry => headerMatches(entry[0], "cookie"));
+    if (!pair) headers.push(["Cookie", cookieStr]);
+    else if (!pair[1].includes(cookieName)) pair[1] = append(pair[1]);
+  } else if (typeof headers === "object") {
+    const record = headers as Record<string, unknown>;
+    const entry = Object.entries(record).find(([key]) => headerMatches(key, "cookie"));
+    if (!entry) record.Cookie = cookieStr;
+    else if (typeof entry[1] === "string" && !entry[1].includes(cookieName)) record[entry[0]] = append(entry[1]);
   }
 }
 
 export function getHeader(headers: unknown, name: string): string | undefined {
   if (!headers) return undefined;
   const target = name.toLowerCase();
-  if (headers instanceof Headers) {
-    return headers.get(target) || undefined;
-  }
-  if (Array.isArray(headers)) {
-    for (const [k, v] of headers) {
-      if (typeof k === "string" && k.toLowerCase() === target) {
-        return typeof v === "string" ? v : String(v);
-      }
-    }
-    return undefined;
-  }
-  if (typeof headers === "object") {
-    for (const [k, v] of Object.entries(headers)) {
-      if (k.toLowerCase() === target) {
-        return typeof v === "string" ? v : String(v);
-      }
-    }
-  }
-  return undefined;
+  if (headers instanceof Headers) return headers.get(target) || undefined;
+  if (typeof headers !== "object") return undefined;
+  const entries = Array.isArray(headers) ? headers : Object.entries(headers);
+  for (const [key, value] of entries) if (headerMatches(key, target)) return String(value);
 }
 
 export function setHeader(headers: unknown, name: string, value: string): void {
@@ -1386,7 +821,7 @@ export function setHeader(headers: unknown, name: string, value: string): void {
   }
   // Set the first matching entry and drop duplicates, so the gateway sees exactly one value.
   if (Array.isArray(headers)) {
-    const [first, ...duplicates] = headers.flatMap((entry, i) => typeof entry[0] === "string" && entry[0].toLowerCase() === target ? [i] : []);
+    const [first, ...duplicates] = headers.flatMap((entry, i) => headerMatches(entry[0], target) ? [i] : []);
     if (first === undefined) headers.push([name, value]);
     else headers[first][1] = value;
     for (const i of duplicates.reverse()) headers.splice(i, 1);
@@ -1394,7 +829,7 @@ export function setHeader(headers: unknown, name: string, value: string): void {
   }
   if (typeof headers === "object") {
     const record = headers as Record<string, any>;
-    const [first = name, ...duplicates] = Object.keys(record).filter(k => k.toLowerCase() === target);
+    const [first = name, ...duplicates] = Object.keys(record).filter(key => headerMatches(key, target));
     record[first] = value;
     for (const k of duplicates) delete record[k];
   }
@@ -1403,24 +838,14 @@ export function setHeader(headers: unknown, name: string, value: string): void {
 export function removeHeader(headers: unknown, name: string): void {
   if (!headers) return;
   const target = name.toLowerCase();
-  if (headers instanceof Headers) {
-    headers.delete(name);
-    return;
-  }
-  if (Array.isArray(headers)) {
+  if (headers instanceof Headers) headers.delete(name);
+  else if (Array.isArray(headers)) {
     for (let i = headers.length - 1; i >= 0; i--) {
-      if (typeof headers[i][0] === "string" && headers[i][0].toLowerCase() === target) {
-        headers.splice(i, 1);
-      }
+      if (headerMatches(headers[i][0], target)) headers.splice(i, 1);
     }
-    return;
-  }
-  if (typeof headers === "object") {
-    for (const k of Object.keys(headers)) {
-      if (k.toLowerCase() === target) {
-        delete (headers as Record<string, any>)[k];
-      }
-    }
+  } else if (typeof headers === "object") {
+    const record = headers as Record<string, unknown>;
+    for (const key of Object.keys(record)) if (headerMatches(key, target)) delete record[key];
   }
 }
 
@@ -1471,121 +896,77 @@ export function wrapStreamWithBuffer(
 }
 
 export function buildModelsFromPricing(apiPricing: ApiPricingModel[] | null): {
-    openaiModels: any[];
-    claudeModels: any[];
-    newModels: string[];
-  } {
-    const openaiModels: any[] = [];
-    const claudeModels: any[] = [];
-    const newModels: string[] = [];
-    const processed = new Set<string>();
+  openaiModels: any[];
+  claudeModels: any[];
+  newModels: string[];
+} {
+  const openaiModels: any[] = [];
+  const claudeModels: any[] = [];
+  const newModels: string[] = [];
 
-    if (apiPricing && apiPricing.length > 0) {
-      for (const item of apiPricing) {
-        const id = item.model_name;
-        processed.add(id);
-        const spec = KNOWN_MODEL_SPECS[id];
+  const addKnownModel = ({ providerType, ...spec }: ModelSpec, cost = spec.cost) => {
+    const models = providerType === "anthropic" ? claudeModels : openaiModels;
+    models.push({
+      ...spec,
+      input: spec.input || ["text"],
+      cost: cost || { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      compat: spec.compat || { sendSessionAffinityHeaders: true },
+      ...(spec.thinkingLevelMap ? { thinkingLevelMap: { ...spec.thinkingLevelMap } } : {}),
+      ...(spec.headers ? { headers: { ...spec.headers } } : {}),
+    });
+  };
 
-        const inCost = (item.model_ratio * 2.0) / 1_000_000;
-        const outCost = (item.model_ratio * item.completion_ratio * 2.0) / 1_000_000;
-
-        if (spec) {
-          const modelObj: any = {
-            id: spec.id,
-            name: spec.name,
-            reasoning: spec.reasoning,
-            input: spec.input || ["text"],
-            contextWindow: spec.contextWindow,
-            maxTokens: spec.maxTokens,
-            cost: { input: inCost, output: outCost, cacheRead: 0, cacheWrite: 0 },
-            compat: spec.compat || { sendSessionAffinityHeaders: true },
-          };
-          if (spec.thinkingLevelMap) {
-            modelObj.thinkingLevelMap = { ...spec.thinkingLevelMap };
-          }
-          if (spec.api) {
-            modelObj.api = spec.api;
-          }
-          if (spec.headers) {
-            modelObj.headers = { ...spec.headers };
-          }
-          if (spec.providerType === "anthropic") {
-            claudeModels.push(modelObj);
-          } else {
-            openaiModels.push(modelObj);
-          }
-        } else {
-          newModels.push(id);
-          const isAnthropic =
-            id.toLowerCase().startsWith("claude") ||
-            (item.supported_endpoint_types.includes("anthropic") && !item.supported_endpoint_types.includes("openai"));
-          const isVision =
-            id.toLowerCase().includes("vision") ||
-            id.toLowerCase().startsWith("claude") ||
-            id.toLowerCase().startsWith("gpt-6");
-          const modelObj = {
-            id,
-            name: id,
-            reasoning: true,
-            input: isVision ? ["text", "image"] : ["text"],
-            contextWindow: 131072,
-            maxTokens: 16384,
-            cost: { input: inCost, output: outCost, cacheRead: 0, cacheWrite: 0 },
-            compat: isAnthropic
-              ? {
-                  forceAdaptiveThinking: true,
-                  allowEmptySignature: true,
-                  sendSessionAffinityHeaders: true,
-                }
-              : {
-                  sendSessionAffinityHeaders: true,
-                },
-          };
-          if (isAnthropic) {
-            claudeModels.push(modelObj);
-          } else {
-            openaiModels.push(modelObj);
-          }
-        }
-      }
+  if (apiPricing === null) {
+    // Without a live or cached catalog, fall back to the built-in specs.
+    for (const spec of Object.values(KNOWN_MODEL_SPECS)) {
+      if (!DECOMMISSIONED_MODEL_IDS.has(spec.id)) addKnownModel(spec);
     }
-
-    // Register any known non-decommissioned models that were not in live pricing
-    // (e.g. deepseek-v4-flash when temporarily unlisted on gateway) so that settings.json
-    // and enabledModels do not trigger "No models match pattern" warnings.
-    for (const [id, spec] of Object.entries(KNOWN_MODEL_SPECS)) {
-      if (DECOMMISSIONED_MODEL_IDS.has(id)) continue;
-      if (!processed.has(id)) {
-        processed.add(id);
-        const modelObj: any = {
-          id: spec.id,
-          name: spec.name,
-          reasoning: spec.reasoning,
-          input: spec.input || ["text"],
-          contextWindow: spec.contextWindow,
-          maxTokens: spec.maxTokens,
-          cost: spec.cost || { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-          compat: spec.compat || { sendSessionAffinityHeaders: true },
-        };
-        if (spec.thinkingLevelMap) {
-          modelObj.thinkingLevelMap = { ...spec.thinkingLevelMap };
-        }
-        if (spec.api) {
-          modelObj.api = spec.api;
-        }
-        if (spec.headers) {
-          modelObj.headers = { ...spec.headers };
-        }
-        if (spec.providerType === "anthropic") {
-          claudeModels.push(modelObj);
-        } else {
-          openaiModels.push(modelObj);
-        }
-      }
-    }
-
     return { openaiModels, claudeModels, newModels };
   }
+
+  const processed = new Set<string>();
+  for (const item of apiPricing) {
+    const id = item.model_name;
+    if (processed.has(id)) continue;
+    processed.add(id);
+
+    const cost = {
+      input: (item.model_ratio * 2.0) / 1_000_000,
+      output: (item.model_ratio * item.completion_ratio * 2.0) / 1_000_000,
+      cacheRead: 0,
+      cacheWrite: 0,
+    };
+    if (Object.hasOwn(KNOWN_MODEL_SPECS, id)) {
+      addKnownModel(KNOWN_MODEL_SPECS[id], cost);
+      continue;
+    }
+
+    newModels.push(id);
+    const name = id.toLowerCase();
+    const endpoints = item.supported_endpoint_types;
+    const hasResponses = endpoints.includes("openai-response");
+    const isClaude = name.startsWith("claude");
+    const isAnthropic = isClaude || (endpoints.includes("anthropic") && !endpoints.includes("openai") && !hasResponses);
+    const isVision = name.includes("vision") || isClaude || name.startsWith("gpt-6");
+    const models = isAnthropic ? claudeModels : openaiModels;
+    models.push({
+      id,
+      name: id,
+      ...(!isAnthropic && hasResponses ? { api: "openai-responses" } : {}),
+      reasoning: true,
+      input: isVision ? ["text", "image"] : ["text"],
+      contextWindow: 131072,
+      maxTokens: 16384,
+      cost,
+      compat: {
+        sendSessionAffinityHeaders: true,
+        ...(isAnthropic ? { forceAdaptiveThinking: true, allowEmptySignature: true } : {}),
+      },
+    });
+  }
+
+  return { openaiModels, claudeModels, newModels };
+}
 
 export interface AgentRouterConfig {
   apiKey?: string;
@@ -1668,9 +1049,10 @@ export function isAgentRouter(providerName?: string, baseURL?: string): boolean 
 
 export function parsePricing(value: unknown): ApiPricingModel[] | null {
   if (!Array.isArray(value)) return null;
-  return value.filter((m): m is ApiPricingModel => m && typeof m.model_name === "string" &&
+  const pricing = value.filter((m): m is ApiPricingModel => m && typeof m.model_name === "string" && m.model_name.trim() &&
     Number.isFinite(m.model_ratio) && m.model_ratio >= 0 && Number.isFinite(m.completion_ratio) && m.completion_ratio >= 0 &&
     Array.isArray(m.supported_endpoint_types) && m.supported_endpoint_types.every((s: unknown) => typeof s === "string"));
+  return pricing.length > 0 || value.length === 0 ? pricing : null;
 }
 
 // Convert only at the OpenCode boundary: upstream costs are per token, OpenCode costs per million.
@@ -2017,11 +1399,13 @@ export function beforeProviderRequest(source: Json, protocol: Protocol, state?: 
 
 export async function fetchLivePricing(baseURL = BASE_URL, fetcher: Fetch = fetch): Promise<ApiPricingModel[] | null> {
   try {
-    const response = await fetcher(`${baseURL}/api/pricing`, { headers: { "User-Agent": getOpenCodeUserAgent() } });
+    const response = await fetcher(`${baseURL}/api/pricing`, {
+      headers: { "User-Agent": getOpenCodeUserAgent() },
+      signal: AbortSignal.timeout(5000),
+    });
     if (!response.ok) return null;
-    const data = await response.json() as { data?: unknown };
-    const pricing = parsePricing(data.data);
-    return pricing?.length ? pricing : null;
+    const data = await response.json() as { data?: unknown; success?: boolean };
+    return data.success === false ? null : parsePricing(data.data);
   } catch { return null; }
 }
 export async function fetchTokenUsage(apiKey: string, baseURL = BASE_URL, fetcher: Fetch = fetch, date = new Date()): Promise<number | null> {
@@ -2097,6 +1481,7 @@ export interface ManagementOptions {
   stateDirectory?: string;
   getKey?: () => Promise<string>;
   fetch?: Fetch;
+  reloadModels?: (models: OpenCodeModelSpec[]) => Promise<void>;
 }
 export async function manage(action: string, value?: string, options: ManagementOptions = {}): Promise<string> {
   action = normalizeCommandAction(action);
@@ -2106,6 +1491,7 @@ export async function manage(action: string, value?: string, options: Management
   const settings = effectiveConfig(config);
   const key = environmentKey() || normalizeApiKey(config.apiKey) || normalizeApiKey(await options.getKey?.());
   const raw = options.fetch ?? fetch;
+  if (action === "fix-order") return "Pi cache-optimizer ordering has no OpenCode equivalent; this plugin does not load pi-cache-optimizer.";
   if (action === "key") {
     const clean = normalizeApiKey(value);
     if (clean.length < 5) throw new Error("Provide a nonempty API key; prefer /connect → AgentRouter or AGENTROUTER_API_KEY");
@@ -2114,8 +1500,11 @@ export async function manage(action: string, value?: string, options: Management
   }
   if (action === "pacing") {
     if (value === undefined) return `Current pacing: ${settings.minIntervalMs} ms`;
-    const interval = parseInt(value, 10);
-    if (!value.trim() || !Number.isFinite(interval) || interval < 0) throw new Error("Pacing must be a non-negative number of milliseconds");
+    const text = value.trim();
+    const interval = Number(text);
+    if (!/^\d+$/.test(text) || !Number.isSafeInteger(interval)) {
+      throw new Error("Pacing must be a non-negative whole number of milliseconds");
+    }
     await saveConfig({ ...config, minIntervalMs: interval }, file);
     return `Pacing set to ${interval} ms. Restart OpenCode to apply.`;
   }
@@ -2124,13 +1513,18 @@ export async function manage(action: string, value?: string, options: Management
     if (live) await saveCachedPricing(live, dir);
     const pricing = live ?? await loadCachedPricing(dir);
     const models = toOpenCodeModelSpecs(pricing);
-    if (action === "sync") return `Catalog ${live ? "refreshed from gateway" : "loaded from cache/upstream defaults"}. Restart OpenCode to register changes.\n${models.map(m => `${providerFor(m)}/${m.id}`).join("\n")}`;
+    if (action !== "check") await options.reloadModels?.(models);
+    if (action === "sync") {
+      const source = live ? "refreshed from gateway" : pricing ? "loaded from cache" : "loaded from built-in defaults";
+      const status = options.reloadModels ? "Models reloaded." : "Restart OpenCode to register changes.";
+      return `Catalog ${source}. ${status}\n${models.map(m => `${providerFor(m)}/${m.id}`).join("\n")}`;
+    }
     if (action === "pricing") return `AgentRouter ${live ? "live" : pricing ? "cached" : "upstream fallback"} pricing (USD / million tokens)\n\nModel | Input | Output | Cache read | Protocol\n${models.map(m => `${m.id} | $${m.cost.input.toFixed(2)} | $${m.cost.output.toFixed(2)} | ${m.cost.cache_read === undefined ? "unknown" : `$${m.cost.cache_read.toFixed(2)}`} | ${m.protocol}`).join("\n")}`;
     if (!key) throw new Error("No AgentRouter API key: use /connect → AgentRouter in OpenCode or AGENTROUTER_API_KEY for the CLI");
     // Probes are real generation requests; pacing is shared with normal traffic.
     // Disable retries for diagnostics so a health check reports the actual gateway status.
     const transport = installAgentRouterFetchHook({ baseURL: settings.baseURL, stateDir: dir, minIntervalMs: settings.minIntervalMs, maxRetries: 0, fetch: raw });
-    const probeModels = live ? toOpenCodeModelSpecs(live).filter(model => live.some(item => item.model_name === model.id)) :
+    const probeModels = live ? models :
       FLAGSHIP_MODELS.map(id => models.find(model => `${providerFor(model)}/${model.id}` === id)!).filter(Boolean);
     const [usage, probes] = await Promise.all([
       fetchTokenUsage(key, settings.baseURL, raw),
@@ -2163,7 +1557,6 @@ function toModel(spec: OpenCodeModelSpec): Model.Info {
   const providerID = Provider.ID.make(providerFor(spec));
   return {
     ...Model.Info.default(providerID, id), name: spec.name,
-    enabled: AVAILABLE_MODEL_IDS.has(spec.id),
     package: spec.protocol === "responses" ? "aisdk:@ai-sdk/openai" : spec.protocol === "anthropic" ? "aisdk:@ai-sdk/anthropic" : "aisdk:@ai-sdk/openai-compatible",
     capabilities: { tools: true, input: spec.image ? ["text", "image"] : ["text"], output: ["text"] },
     limit: { context: spec.context, output: spec.output },
@@ -2195,20 +1588,26 @@ export default Plugin.define({
       editor.method.update({ integrationID: INTEGRATION_ID, method: { type: "env", names: ["AGENTROUTER_API_KEY", "AGENT_ROUTER_API_KEY"] } });
       editor.update(INTEGRATION_ID, i => { i.name = "AgentRouter"; });
     });
-    async function registerAgentRouterProviders() {
-      await ctx.provider.transform(editor => {
+    await ctx.provider.transform(editor => {
       // Hide the deprecated built-in models.dev AgentRouter catalog; the plugin registers its own live providers below.
       editor.remove(Provider.ID.make("agentrouter"));
       for (const value of Object.values(PROVIDERS)) {
         const id = Provider.ID.make(value);
+        const apiKey = environmentKey() || settings.apiKey;
+        const anthropic = value !== PROVIDERS.openai;
         editor.add({
-          info: { id, name: value === PROVIDERS.openai ? "AgentRouter OpenAI" : "AgentRouter Claude", activation: environmentKey() || settings.apiKey ? "enabled" : "auto", integrationID: Integration.ID.make(INTEGRATION_ID), package: value === PROVIDERS.openai ? "aisdk:@ai-sdk/openai-compatible" : "aisdk:@ai-sdk/anthropic", settings: { baseURL: `${settings.baseURL}/v1`, ...(environmentKey() || settings.apiKey ? { apiKey: environmentKey() || settings.apiKey } : {}), transport: "http", encoding: "none" } },
+          info: {
+            id,
+            name: anthropic ? "AgentRouter Claude" : "AgentRouter OpenAI",
+            activation: apiKey ? "enabled" : "auto",
+            integrationID: Integration.ID.make(INTEGRATION_ID),
+            package: anthropic ? "aisdk:@ai-sdk/anthropic" : "aisdk:@ai-sdk/openai-compatible",
+            settings: { baseURL: `${settings.baseURL}/v1`, ...(apiKey ? { apiKey } : {}), transport: "http", encoding: "none" },
+          },
           models: models.filter(m => providerFor(m) === value).map(toModel),
         });
       }
     });
-    }
-    await registerAgentRouterProviders();
     await ctx.aisdk.hook("sdk", async event => {
       if (!isOurs(event.model.providerID)) return;
       const spec = models.find(m => m.id === event.model.modelID);
@@ -2246,19 +1645,20 @@ export default Plugin.define({
     });
     const execute = async (action: string, value?: string) => {
       action = normalizeCommandAction(action);
+      const report = await manage(action, value, {
+        stateDirectory: dir,
+        getKey: getEffectiveApiKey,
+        reloadModels: async catalog => {
+          models = catalog;
+          await ctx.provider.reload();
+        },
+      });
+      if (action === "key" || (action === "pacing" && value !== undefined)) settings = effectiveConfig(await loadConfig());
       if (action === "key") {
-        const report = await manage(action, value, { stateDirectory: dir, getKey: getEffectiveApiKey });
-        settings = effectiveConfig(await loadConfig());
         await ctx.provider.reload();
         return report.replace("Restart OpenCode to reload provider credentials.", "Provider credentials reloaded.");
       }
-      const report = await manage(action, value, { stateDirectory: dir, getKey: getEffectiveApiKey });
-      if (action === "sync" || action === "pricing") {
-        models = toOpenCodeModelSpecs(await loadCachedPricing(dir));
-        await ctx.provider.reload();
-      }
-      if (action === "pacing" && value !== undefined) settings = effectiveConfig(await loadConfig());
-      return report.replace("Restart OpenCode to register changes.", "Models reloaded.").replace("Restart OpenCode to apply.", "Applied to new requests.");
+      return report.replace("Restart OpenCode to apply.", "Applied to new requests.");
     };
     await ctx.command.transform(editor => {
       for (const [action, description] of [

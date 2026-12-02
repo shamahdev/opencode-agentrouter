@@ -12,8 +12,7 @@ Add `@shamah/opencode-agentrouter` to your plugin list in `~/.config/opencode/op
 
 ```json
 {
-  "plugins": ["@shamah/opencode-agentrouter"],
-  "model": "agentrouter-openai/gpt-6.2-sol"
+  "plugins": ["@shamah/opencode-agentrouter"]
 }
 ```
 
@@ -30,14 +29,15 @@ Use the checkout's absolute path in your OpenCode configuration:
 
 ```json
 {
-  "plugins": ["/absolute/path/to/opencode-agentrouter"],
-  "model": "agentrouter-openai/gpt-6.2-sol"
+  "plugins": ["/absolute/path/to/opencode-agentrouter"]
 }
 ```
 
 ### Authenticate
 
 Use `/connect` → **AgentRouter**. Both provider families share the host integration's credentials. The upstream environment variables `AGENTROUTER_API_KEY` and `AGENT_ROUTER_API_KEY` also work.
+
+Select a model in `/models`. The plugin fetches AgentRouter's `/api/pricing` catalog at startup. If the gateway is unreachable, it uses the last cached catalog or built-in defaults if no cache exists. Run `/agentrouter_sync` to refresh the picker without restarting OpenCode. The catalog lists gateway models; your API key may have access to only some of them.
 
 ## Commands
 
