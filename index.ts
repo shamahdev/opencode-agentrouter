@@ -10,42 +10,54 @@ import { Schema } from "effect";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
+import { createGoogleGenerativeAI } from "@ai-sdk/google";
 
-export const BASE_URL = "https://agentrouter.org";
+export const DEFAULT_AGENTROUTER_ORIGIN = "https://agentrouter.org";
+export const MIRROR_AGENTROUTER_ORIGIN = "https://ps.air-outer.com";
+export const BASE_URL = DEFAULT_AGENTROUTER_ORIGIN;
 export const DEFAULT_PACING_MS = 3500;
 export const DEFAULT_MAX_RETRIES = 10;
-export const PROVIDERS = { openai: "agentrouter-openai", anthropic: "agentrouter-clode" } as const;
+export const PROVIDER_ID = "agentrouter";
+export const LEGACY_PROVIDER_NAMES = ["agentrouter-openai", "agentrouter-clode", "agentrouter-gemini"] as const;
+export const PROVIDERS = { unified: PROVIDER_ID, openai: PROVIDER_ID, anthropic: PROVIDER_ID, gemini: PROVIDER_ID } as const;
 export const CANONICAL_OPENCODE_HEADER = "You are an expert coding assistant operating inside OpenCode. You help users by reading files, executing commands, editing code, and writing new files.";
 export const LANGUAGE_PREAMBLE = "[Instruction: You are an expert coding assistant operating inside OpenCode. Please carefully analyze the technical context, understand the user request, follow all project instructions and coding standards, and respond thoroughly in the requested language.]";
 export type Json = Record<string, any>;
-export type Protocol = "responses" | "chat" | "anthropic";
+export type Protocol = "responses" | "chat" | "anthropic" | "gemini";
 export type Fetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
-// Prices in these rows are USD per million tokens; ModelSpec stores USD per token.
+// Prices are stored directly in USD per million tokens.
 function knownModel(
   id: string, name: string, protocol: Protocol, contextWindow: number, maxTokens: number,
   inputPrice: number, outputPrice: number, cacheReadPrice = 0,
+  extra: Partial<Pick<ModelSpec, "input" | "thinkingLevelMap" | "headers">> = {},
 ): ModelSpec {
   const anthropic = protocol === "anthropic";
+  const gemini = protocol === "gemini";
   return {
     id,
     name,
-    providerType: anthropic ? "anthropic" : "openai",
+    providerType: gemini ? "gemini" : anthropic ? "anthropic" : "openai",
     ...(protocol === "responses" ? { api: "openai-responses" } : {}),
-    ...(protocol === "chat" ? {} : { input: ["text", "image"] }),
+    ...(gemini ? { api: "google-generative-ai" } : {}),
+    ...(extra.input ? { input: extra.input } : protocol === "chat" ? {} : { input: ["text", "image"] }),
     contextWindow,
     maxTokens,
     reasoning: true,
-    compat: anthropic ? {
-      forceAdaptiveThinking: true,
-      allowEmptySignature: true,
-      sendSessionAffinityHeaders: true,
-      supportsEagerToolInputStreaming: false,
-    } : { sendSessionAffinityHeaders: false },
+    ...(extra.thinkingLevelMap ? { thinkingLevelMap: extra.thinkingLevelMap } : {}),
+    ...(extra.headers ? { headers: extra.headers } : {}),
+    ...(gemini ? {} : {
+      compat: anthropic ? {
+        forceAdaptiveThinking: true,
+        allowEmptySignature: true,
+        sendSessionAffinityHeaders: true,
+        supportsEagerToolInputStreaming: false,
+      } : { sendSessionAffinityHeaders: false },
+    }),
     cost: {
-      input: inputPrice / 1_000_000,
-      output: outputPrice / 1_000_000,
-      cacheRead: cacheReadPrice / 1_000_000,
+      input: inputPrice,
+      output: outputPrice,
+      cacheRead: cacheReadPrice,
       cacheWrite: 0,
     },
   };
@@ -53,10 +65,17 @@ function knownModel(
 
 // Keep specs for retired models so they retain their names and settings if the gateway lists them again.
 export const KNOWN_MODEL_SPECS: Record<string, ModelSpec> = Object.fromEntries([
+  knownModel("gpt-6.2-sol", "GPT 6.2 Sol", "responses", 1050000, 128000, 12, 60),
+  knownModel("gpt-6.2-astra", "GPT 6.2 Astra", "responses", 1048576, 131072, 10, 50),
+  knownModel("deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "chat", 1048576, 65536, 8, 32, 0, { input: ["text", "image"] }),
+  knownModel("gemini-4-carbon", "Gemini 4 Carbon", "gemini", 1048576, 65536, 4, 20, 0, {
+    thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: null, max: null },
+  }),
+  knownModel("gemini-4-neon", "Gemini 4 Neon", "gemini", 1048576, 65536, 4, 20, 0, {
+    thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: null },
+  }),
   knownModel("gpt-6-astra", "GPT 6 Astra", "responses", 1048576, 131072, 8, 40),
   knownModel("gpt-6.1-sol", "GPT 6.1 Sol", "responses", 1050000, 128000, 3, 15),
-  knownModel("gpt-6.2-astra", "GPT 6.2 Astra", "responses", 1048576, 131072, 10, 50),
-  knownModel("gpt-6.2-sol", "GPT 6.2 Sol", "responses", 1050000, 128000, 7, 35),
   knownModel("gpt-5.6-sol", "GPT 5.6 Sol", "responses", 1048576, 131072, 8, 40),
   knownModel("deepseek-v4-flash", "DeepSeek V4 Flash", "chat", 1048576, 65536, 4, 12, 2),
   knownModel("deepseek-v4f", "DeepSeek V4F", "chat", 1048576, 65536, 4, 12, 2),
@@ -70,17 +89,10 @@ export const KNOWN_MODEL_SPECS: Record<string, ModelSpec> = Object.fromEntries([
   knownModel("claude-opus-4-6", "Claude Opus 4.6", "anthropic", 1048576, 65536, 2, 10),
 ].map(spec => [spec.id, spec]));
 
-// Display labels for catalog entries that don't have a built-in spec.
-const MODEL_DISPLAY_NAMES = new Map([
-  ["deepseek-v4.1-flash", "DeepSeek V4.1 Flash"],
-  ["gemini-4-carbon", "Gemini 4 Carbon"],
-  ["gemini-4-neon", "Gemini 4 Neon"],
-]);
-
 export interface ModelSpec {
   id: string;
   name: string;
-  providerType: "openai" | "anthropic";
+  providerType: "openai" | "anthropic" | "gemini";
   api?: string;
   headers?: Record<string, string>;
   input?: ("text" | "image")[];
@@ -104,31 +116,33 @@ export interface ApiPricingModel {
   model_price: number;
   owner_by?: string;
   completion_ratio: number;
-  enable_groups: string[];
+  enable_groups?: string[];
   supported_endpoint_types: string[];
 }
 
 export const FLAGSHIP_MODELS: string[] = [
-  "agentrouter-openai/deepseek-v4-flash",
-  "agentrouter-openai/gpt-6.2-astra",
-  "agentrouter-openai/gpt-6.2-sol",
+  "agentrouter/gpt-6.2-sol",
+  "agentrouter/gpt-6.2-astra",
+  "agentrouter/deepseek-v4.1-flash",
 ];
 
-export const DECOMMISSIONED_MODELS: string[] = [
-  "agentrouter-openai/gpt-6.1-sol",
-  "agentrouter-openai/gpt-6-astra",
-  "agentrouter-openai/gpt-5.6-sol",
-  "agentrouter-clode/claude-opus-5-5",
-  "agentrouter-clode/claude-opus-5",
-  "agentrouter-clode/claude-opus-4-8",
-  "agentrouter-clode/claude-opus-4-7",
-  "agentrouter-clode/claude-opus-4-6",
-  "agentrouter-openai/glm-5.3",
-  "agentrouter-openai/glm-5.2",
-  "agentrouter-openai/gpt-5.5",
-];
+export const DECOMMISSIONED_MODEL_IDS = new Set<string>([
+  "gpt-6.1-sol",
+  "gpt-6-astra",
+  "gpt-5.6-sol",
+  "claude-opus-5-5",
+  "deepseek-v4-flash",
+  "deepseek-v4f",
+  "claude-opus-5",
+  "claude-opus-4-8",
+  "claude-opus-4-7",
+  "claude-opus-4-6",
+  "glm-5.3",
+  "glm-5.2",
+  "gpt-5.5",
+]);
 
-export const DECOMMISSIONED_MODEL_IDS = new Set(DECOMMISSIONED_MODELS.map(model => model.split("/")[1]));
+export const DECOMMISSIONED_MODELS: string[] = [...DECOMMISSIONED_MODEL_IDS].map(id => `${PROVIDER_ID}/${id}`);
 
 export function isBinaryDump(text: string): boolean {
   if (typeof text !== "string" || text.length === 0) return false;
@@ -903,33 +917,160 @@ export function wrapStreamWithBuffer(
   });
 }
 
-export function buildModelsFromPricing(apiPricing: ApiPricingModel[] | null): {
-  openaiModels: any[];
-  claudeModels: any[];
+export function normalizeAgentRouterOrigin(raw?: string): string {
+  if (!raw || typeof raw !== "string") return DEFAULT_AGENTROUTER_ORIGIN;
+  const cleaned = raw
+    .trim()
+    .replace(/\/+$/, "")
+    .replace(/\/v1beta$/i, "")
+    .replace(/\/v1$/i, "")
+    .replace(/\/+$/, "");
+  return cleaned || DEFAULT_AGENTROUTER_ORIGIN;
+}
+
+export function extractModelFromUrl(urlStr: string): string {
+  if (!urlStr || typeof urlStr !== "string") return "";
+  const match = urlStr.match(/\/models\/([^/:?]+)/);
+  return match ? match[1] : "";
+}
+
+export function isModelResponsesApi(modelId: string): boolean {
+  const lower = modelId.toLowerCase();
+  return (
+    KNOWN_MODEL_SPECS[modelId]?.api === "openai-responses" ||
+    lower.startsWith("gpt-6") ||
+    lower.includes("-sol") ||
+    lower.includes("-astra")
+  );
+}
+
+export function isSameWireApi(urlStr: string, targetModelId: string): boolean {
+  if (urlStr.includes("/v1beta/models/")) return false;
+  const targetIsGemini =
+    KNOWN_MODEL_SPECS[targetModelId]?.providerType === "gemini" ||
+    targetModelId.toLowerCase().startsWith("gemini");
+  if (targetIsGemini) return false;
+  const targetIsAnthropic =
+    KNOWN_MODEL_SPECS[targetModelId]?.providerType === "anthropic" ||
+    targetModelId.toLowerCase().startsWith("claude");
+  const targetIsResponses = !targetIsAnthropic && isModelResponsesApi(targetModelId);
+  if (urlStr.includes("/messages")) return targetIsAnthropic;
+  if (urlStr.includes("/responses")) return targetIsResponses;
+  if (urlStr.includes("/chat/completions")) return !targetIsAnthropic && !targetIsResponses;
+  return false;
+}
+
+export function formatModelGroups(groups?: string[]): string {
+  if (!Array.isArray(groups) || groups.length === 0) return "default";
+  if (groups.includes("default")) return "default+";
+  const filtered = groups.filter(g => g !== "test");
+  return (filtered.length > 0 ? filtered : groups).join(", ");
+}
+
+export function getFallbackModelId(
+  currentModelId?: string,
+  pricing?: ApiPricingModel[] | null,
+  excludeModels?: Set<string>,
+  config?: AgentRouterConfig,
+): string | null {
+  const candidates: string[] = [];
+  const customFallback = config?.fallbackModel?.trim();
+  const preferred: string[] = [];
+  if (customFallback && !DECOMMISSIONED_MODEL_IDS.has(customFallback)) {
+    preferred.push(customFallback);
+    if (customFallback !== currentModelId && !excludeModels?.has(customFallback)) {
+      return customFallback;
+    }
+  }
+  for (const id of ["gpt-6.2-sol", "deepseek-v4.1-flash"]) {
+    if (!preferred.includes(id)) preferred.push(id);
+  }
+
+  if (pricing && pricing.length > 0) {
+    const byName = new Map(pricing.map(m => [m.model_name, m]));
+    for (const p of preferred) {
+      if (byName.has(p)) candidates.push(p);
+    }
+    for (const m of pricing) {
+      const id = m.model_name;
+      if (candidates.includes(id) || DECOMMISSIONED_MODEL_IDS.has(id)) continue;
+      const isAnthropicOnly =
+        id.toLowerCase().startsWith("claude") ||
+        (m.supported_endpoint_types?.includes("anthropic") && !m.supported_endpoint_types?.includes("openai"));
+      if (isAnthropicOnly) continue;
+      if (!m.enable_groups?.length || m.enable_groups.includes("default")) {
+        candidates.push(id);
+      }
+    }
+    if (candidates.length === 0) {
+      for (const m of pricing) {
+        const id = m.model_name;
+        if (candidates.includes(id) || DECOMMISSIONED_MODEL_IDS.has(id)) continue;
+        const isAnthropicOnly =
+          id.toLowerCase().startsWith("claude") ||
+          (m.supported_endpoint_types?.includes("anthropic") && !m.supported_endpoint_types?.includes("openai"));
+        if (!isAnthropicOnly) candidates.push(id);
+      }
+    }
+  } else {
+    candidates.push(...preferred);
+  }
+
+  for (const id of candidates) {
+    if (id !== currentModelId && !excludeModels?.has(id)) return id;
+  }
+  return null;
+}
+
+export function buildModelsFromPricing(
+  apiPricing: ApiPricingModel[] | null,
+  originOverride?: string,
+): {
+  models: any[];
   newModels: string[];
 } {
-  const openaiModels: any[] = [];
-  const claudeModels: any[] = [];
+  const origin = normalizeAgentRouterOrigin(originOverride);
+  const models: any[] = [];
   const newModels: string[] = [];
 
-  const addKnownModel = ({ providerType, ...spec }: ModelSpec, cost = spec.cost) => {
-    const models = providerType === "anthropic" ? claudeModels : openaiModels;
-    models.push({
-      ...spec,
+  const buildSpecModel = (spec: ModelSpec, cost = spec.cost, groups?: string[]) => {
+    const isGemini = spec.providerType === "gemini";
+    const isAnthropic = spec.providerType === "anthropic";
+    const baseUrl = isGemini ? `${origin}/v1beta` : isAnthropic ? origin : `${origin}/v1`;
+    const api = spec.api ?? (isGemini ? "google-generative-ai" : isAnthropic ? "anthropic-messages" : "openai-completions");
+    const modelObj: any = {
+      id: spec.id,
+      name: spec.name,
+      api,
+      baseUrl,
+      reasoning: spec.reasoning,
       input: spec.input || ["text"],
+      contextWindow: spec.contextWindow,
+      maxTokens: spec.maxTokens,
       cost: cost || { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      compat: spec.compat || { sendSessionAffinityHeaders: true },
-      ...(spec.thinkingLevelMap ? { thinkingLevelMap: { ...spec.thinkingLevelMap } } : {}),
-      ...(spec.headers ? { headers: { ...spec.headers } } : {}),
-    });
+      ...(groups ? { groups } : {}),
+    };
+    if (spec.compat) {
+      modelObj.compat = spec.compat;
+    } else if (!isGemini) {
+      modelObj.compat = isAnthropic ? {
+        forceAdaptiveThinking: true,
+        allowEmptySignature: true,
+        sendSessionAffinityHeaders: true,
+        supportsEagerToolInputStreaming: false,
+      } : { sendSessionAffinityHeaders: false };
+    }
+    if (spec.thinkingLevelMap) modelObj.thinkingLevelMap = { ...spec.thinkingLevelMap };
+    if (spec.headers) modelObj.headers = { ...spec.headers };
+    return modelObj;
   };
 
   if (apiPricing === null) {
-    // Without a live or cached catalog, fall back to the built-in specs.
+    // Without a live or cached catalog, fall back to the active built-in specs.
     for (const spec of Object.values(KNOWN_MODEL_SPECS)) {
-      if (!DECOMMISSIONED_MODEL_IDS.has(spec.id)) addKnownModel(spec);
+      if (!DECOMMISSIONED_MODEL_IDS.has(spec.id)) models.push(buildSpecModel(spec));
     }
-    return { openaiModels, claudeModels, newModels };
+    return { models, newModels };
   }
 
   const processed = new Set<string>();
@@ -939,48 +1080,75 @@ export function buildModelsFromPricing(apiPricing: ApiPricingModel[] | null): {
     processed.add(id);
 
     const cost = {
-      input: (item.model_ratio * 2.0) / 1_000_000,
-      output: (item.model_ratio * item.completion_ratio * 2.0) / 1_000_000,
+      input: item.model_ratio * 2.0,
+      output: item.model_ratio * item.completion_ratio * 2.0,
       cacheRead: 0,
       cacheWrite: 0,
     };
     if (Object.hasOwn(KNOWN_MODEL_SPECS, id)) {
-      addKnownModel(KNOWN_MODEL_SPECS[id], cost);
+      models.push(buildSpecModel(KNOWN_MODEL_SPECS[id], cost, item.enable_groups));
       continue;
     }
 
     newModels.push(id);
-    const name = id.toLowerCase();
+    const lower = id.toLowerCase();
     const endpoints = item.supported_endpoint_types;
     const hasResponses = endpoints.includes("openai-response");
-    const isClaude = name.startsWith("claude");
+    const isClaude = lower.startsWith("claude");
     const isAnthropic = isClaude || (endpoints.includes("anthropic") && !endpoints.includes("openai") && !hasResponses);
-    const isVision = name.includes("vision") || isClaude || name.startsWith("gpt-6");
-    const models = isAnthropic ? claudeModels : openaiModels;
-    models.push({
+    const isGemini = !isAnthropic && (lower.startsWith("gemini") || endpoints.includes("gemini"));
+    const isResponses = !isAnthropic && !isGemini && (hasResponses || isModelResponsesApi(id));
+    const isVision =
+      lower.includes("vision") ||
+      isClaude ||
+      lower.startsWith("gpt-6") ||
+      lower.startsWith("gemini") ||
+      lower.startsWith("deepseek-v4");
+    const isLargeContext =
+      lower.startsWith("gpt-6") ||
+      lower.startsWith("gemini") ||
+      lower.startsWith("deepseek-v4") ||
+      isClaude;
+    const modelObj: any = {
       id,
-      name: MODEL_DISPLAY_NAMES.get(id) ?? id,
-      ...(!isAnthropic && hasResponses ? { api: "openai-responses" } : {}),
+      name: id,
+      api: isGemini
+        ? "google-generative-ai"
+        : isAnthropic
+        ? "anthropic-messages"
+        : isResponses
+        ? "openai-responses"
+        : "openai-completions",
+      baseUrl: isGemini ? `${origin}/v1beta` : isAnthropic ? origin : `${origin}/v1`,
       reasoning: true,
       input: isVision ? ["text", "image"] : ["text"],
-      contextWindow: 131072,
-      maxTokens: 16384,
+      contextWindow: isLargeContext ? 1048576 : 131072,
+      maxTokens: lower.startsWith("gpt-6") ? 128000 : isLargeContext ? 65536 : 16384,
       cost,
-      compat: {
+      ...(item.enable_groups ? { groups: item.enable_groups } : {}),
+    };
+    if (isAnthropic) {
+      modelObj.compat = {
+        forceAdaptiveThinking: true,
+        allowEmptySignature: true,
         sendSessionAffinityHeaders: true,
-        ...(isAnthropic ? { forceAdaptiveThinking: true, allowEmptySignature: true } : {}),
-      },
-    });
+      };
+    } else if (!isGemini) {
+      modelObj.compat = { sendSessionAffinityHeaders: false };
+    }
+    models.push(modelObj);
   }
 
-  return { openaiModels, claudeModels, newModels };
+  return { models, newModels };
 }
 
 export interface AgentRouterConfig {
   apiKey?: string;
   baseURL?: string;
+  baseUrl?: string;
   minIntervalMs?: number;
   maxRetries?: number;
+  fallbackModel?: string;
 }
 export function configDir(env: NodeJS.ProcessEnv = process.env): string {
   return join(env.XDG_CONFIG_HOME || join(os.homedir(), ".config"), "opencode");
@@ -1008,8 +1176,10 @@ export function validateConfig(value: unknown): AgentRouterConfig {
   if (c.apiKey !== undefined && typeof c.apiKey !== "string") throw new Error("apiKey must be a string");
   if (c.minIntervalMs !== undefined && (!Number.isFinite(c.minIntervalMs) || c.minIntervalMs < 0)) throw new Error("minIntervalMs must be a non-negative finite number");
   if (c.maxRetries !== undefined && (!Number.isSafeInteger(c.maxRetries) || c.maxRetries < 0)) throw new Error("maxRetries must be a non-negative integer");
-  if (c.baseURL !== undefined) {
-    const url = new URL(c.baseURL);
+  if (c.fallbackModel !== undefined && typeof c.fallbackModel !== "string") throw new Error("fallbackModel must be a string");
+  const rawBase = c.baseURL ?? c.baseUrl;
+  if (rawBase !== undefined) {
+    const url = new URL(rawBase);
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error("baseURL must be an HTTP(S) origin or path without credentials, query or fragment");
   }
   return c;
@@ -1017,15 +1187,29 @@ export function validateConfig(value: unknown): AgentRouterConfig {
 export async function loadConfig(file = join(configDir(), "agentrouter.json")): Promise<AgentRouterConfig> {
   return validateConfig(await readJson(file));
 }
-export function effectiveConfig(c: AgentRouterConfig) {
-  return { ...c, baseURL: (c.baseURL ?? BASE_URL).replace(/\/+$/, ""), minIntervalMs: c.minIntervalMs ?? DEFAULT_PACING_MS, maxRetries: c.maxRetries ?? DEFAULT_MAX_RETRIES };
+export function effectiveConfig(c: AgentRouterConfig, env: NodeJS.ProcessEnv = process.env) {
+  const rawBase = env.AGENTROUTER_BASE_URL || c.baseURL || c.baseUrl || DEFAULT_AGENTROUTER_ORIGIN;
+  return {
+    ...c,
+    baseURL: normalizeAgentRouterOrigin(rawBase),
+    minIntervalMs: c.minIntervalMs ?? DEFAULT_PACING_MS,
+    maxRetries: c.maxRetries ?? DEFAULT_MAX_RETRIES,
+  };
 }
 export function environmentKey(env: NodeJS.ProcessEnv = process.env): string {
   return normalizeApiKey(env.AGENTROUTER_API_KEY || env.AGENT_ROUTER_API_KEY);
 }
 export async function loadCachedPricing(dir = stateDir()): Promise<ApiPricingModel[] | null> {
-  try { return parsePricing(await readJson(join(dir, ".agentrouter-models-cache.json"))); }
-  catch { return null; }
+  try {
+    const parsed = parsePricing(await readJson(join(dir, ".agentrouter-models-cache.json")));
+    if (!parsed) return null;
+    for (const item of parsed) {
+      if (item.model_name.toLowerCase().includes("deepseek") && item.supported_endpoint_types.includes("anthropic")) {
+        item.supported_endpoint_types = item.supported_endpoint_types.filter(t => t !== "anthropic");
+      }
+    }
+    return parsed;
+  } catch { return null; }
 }
 export async function saveCachedPricing(pricing: ApiPricingModel[], dir = stateDir()): Promise<void> {
   await writeJson(join(dir, ".agentrouter-models-cache.json"), pricing);
@@ -1046,13 +1230,19 @@ export function isAgentRouterUrl(urlStr?: string, baseURL = BASE_URL): boolean {
   if (!urlStr) return false;
   try {
     const url = new URL(urlStr);
-    return url.origin === new URL(baseURL).origin ||
-      ((url.protocol === "https:" || url.protocol === "http:") && ["agentrouter.org", "air-outer.com"].includes(url.hostname));
+    if (url.origin === new URL(normalizeAgentRouterOrigin(baseURL)).origin) return true;
+    const host = url.hostname.toLowerCase();
+    return (url.protocol === "https:" || url.protocol === "http:") && (
+      host === "agentrouter.org" || host.endsWith(".agentrouter.org") ||
+      host === "air-outer.com" || host.endsWith(".air-outer.com")
+    );
   } catch { return false; }
 }
 
 export function isAgentRouter(providerName?: string, baseURL?: string): boolean {
-  return Object.values(PROVIDERS).some(id => id === providerName) || isAgentRouterUrl(baseURL);
+  return providerName === PROVIDER_ID ||
+    (LEGACY_PROVIDER_NAMES as readonly string[]).includes(providerName ?? "") ||
+    isAgentRouterUrl(baseURL);
 }
 
 export function parsePricing(value: unknown): ApiPricingModel[] | null {
@@ -1063,7 +1253,6 @@ export function parsePricing(value: unknown): ApiPricingModel[] | null {
   return pricing.length > 0 || value.length === 0 ? pricing : null;
 }
 
-// Convert only at the OpenCode boundary: upstream costs are per token, OpenCode costs per million.
 export interface OpenCodeModelSpec {
   id: string;
   name: string;
@@ -1072,21 +1261,35 @@ export interface OpenCodeModelSpec {
   output: number;
   image: boolean;
   reasoning: boolean;
+  groups?: string[];
+  thinkingLevelMap?: Record<string, string | null>;
   cost: { input: number; output: number; cache_read?: number; cache_write?: number };
 }
-export function toOpenCodeModelSpecs(pricing: ApiPricingModel[] | null): OpenCodeModelSpec[] {
-  const { openaiModels, claudeModels } = buildModelsFromPricing(pricing);
-  return [...openaiModels, ...claudeModels].map(model => ({
-    id: model.id, name: model.name,
-    protocol: claudeModels.includes(model) ? "anthropic" : model.api === "openai-responses" ? "responses" : "chat",
-    context: model.contextWindow, output: model.maxTokens,
-    image: model.input.includes("image"), reasoning: model.reasoning,
-    cost: { input: model.cost.input * 1_000_000, output: model.cost.output * 1_000_000,
-      cache_read: model.cost.cacheRead * 1_000_000, cache_write: model.cost.cacheWrite * 1_000_000 },
+export function toOpenCodeModelSpecs(pricing: ApiPricingModel[] | null, originOverride?: string): OpenCodeModelSpec[] {
+  const { models } = buildModelsFromPricing(pricing, originOverride);
+  return models.map(model => ({
+    id: model.id,
+    name: model.name,
+    protocol: model.api === "google-generative-ai" ? "gemini"
+      : model.api === "anthropic-messages" ? "anthropic"
+      : model.api === "openai-responses" ? "responses"
+      : "chat",
+    context: model.contextWindow,
+    output: model.maxTokens,
+    image: model.input.includes("image"),
+    reasoning: model.reasoning,
+    ...(model.groups ? { groups: model.groups } : {}),
+    ...(model.thinkingLevelMap ? { thinkingLevelMap: model.thinkingLevelMap } : {}),
+    cost: {
+      input: model.cost.input,
+      output: model.cost.output,
+      cache_read: model.cost.cacheRead,
+      cache_write: model.cost.cacheWrite,
+    },
   }));
 }
-export function providerFor(model: OpenCodeModelSpec): string {
-  return model.protocol === "anthropic" ? PROVIDERS.anthropic : PROVIDERS.openai;
+export function providerFor(_model: OpenCodeModelSpec): string {
+  return PROVIDER_ID;
 }
 
 export async function sleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -1179,6 +1382,7 @@ export async function inspectStreamInitialChunks(response: Response): Promise<{ 
           return { response, error: JSON.stringify(value) };
         }
         if (value.choices?.some((c: Json) => c.delta?.content || c.delta?.reasoning_content || c.delta?.tool_calls?.length || c.finish_reason) ||
+          (Array.isArray(value.candidates) && value.candidates.length > 0) ||
           type === "content_block_delta" || type === "content_block_start" || type === "message_stop" ||
           ["response.output_text.delta", "response.reasoning_summary_text.delta", "response.function_call_arguments.delta", "response.completed", "response.incomplete"].includes(type)) return restore();
       }
@@ -1219,8 +1423,8 @@ export function installAgentRouterFetchHook(options: TransportOptions): Fetch {
   const currentPacing = typeof interval === "function" ? interval : () => interval;
   const retries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
   const pacer = options.pacer ?? new Pacer(options.stateDir, currentPacing, wait);
-  const origin = new URL(options.baseURL).origin;
-  const sessions = new Map<string, { redaction: PoisonRedactionState; cookie: string; salt: number }>();
+  const origin = new URL(normalizeAgentRouterOrigin(options.baseURL)).origin;
+  const sessions = new Map<string, { redaction: PoisonRedactionState; salt: number }>();
   return async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : input.toString());
     // Scope by exact origin; never leak keys/cookies or pace unrelated provider traffic.
@@ -1228,19 +1432,25 @@ export function installAgentRouterFetchHook(options: TransportOptions): Fetch {
     const request = new Request(input, init);
     const signal = request.signal;
     signal.throwIfAborted();
+    const headers = new Headers(request.headers);
+    if (!headers.get("user-agent")?.startsWith(OPENCODE_UA_PREFIX)) headers.set("user-agent", getOpenCodeUserAgent());
+    if (headers.has("x-agentrouter-probe")) {
+      headers.delete("x-agentrouter-probe");
+      return rawFetch(request, { headers, signal });
+    }
     const text = request.method === "GET" || request.method === "HEAD" ? "" : await request.text();
     let source: Json | undefined;
     try { const parsed = JSON.parse(text); if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) source = parsed; } catch {}
-    const generation = /\/(?:chat\/completions|responses|messages)$/.test(url.pathname) && source;
-    const headers = new Headers(request.headers);
-    if (!headers.get("user-agent")?.startsWith(OPENCODE_UA_PREFIX)) headers.set("user-agent", getOpenCodeUserAgent());
+    const isGeminiEndpoint = /\/v1beta\/models\/[^/]+:(?:streamGenerateContent|generateContent)$/.test(url.pathname);
+    const generation = (/\/(?:chat\/completions|responses|messages)$/.test(url.pathname) || isGeminiEndpoint) && source;
     // Preserve OpenCode/SDK headers and expose the body to the host's fetch middleware.
     if (!generation || !source) return rawFetch(request, { headers, ...(text ? { body: text } : {}), signal });
-    const protocol: Protocol = url.pathname.endsWith("/responses") ? "responses" : url.pathname.endsWith("/messages") ? "anthropic" : "chat";
+    const protocol: Protocol = isGeminiEndpoint ? "gemini" : url.pathname.endsWith("/responses") ? "responses" : url.pathname.endsWith("/messages") ? "anthropic" : "chat";
+    const loggedModel = (typeof source.model === "string" && source.model) || extractModelFromUrl(url.pathname) || "unknown";
     const session = headers.get("session_id") ?? headers.get("x-opencode-session") ?? source.prompt_cache_key ?? "default";
-    const key = `${headers.get("authorization") ?? headers.get("x-api-key") ?? ""}:${session}`;
+    const key = `${headers.get("authorization") ?? headers.get("x-api-key") ?? headers.get("x-goog-api-key") ?? ""}:${session}`;
     let state = sessions.get(key);
-    if (!state) { state = { redaction: new PoisonRedactionState(), cookie: "", salt: 0 }; sessions.set(key, state); }
+    if (!state) { state = { redaction: new PoisonRedactionState(), salt: 0 }; sessions.set(key, state); }
     // In-flight policy stays stable; later calls observe pacing changes without losing session state.
     const pacing = currentPacing();
     for (let attempt = 0; ; attempt++) {
@@ -1251,17 +1461,14 @@ export function installAgentRouterFetchHook(options: TransportOptions): Fetch {
         headers.delete("cookie"); headers.delete("x-session-affinity"); headers.delete("affinity");
         if (headers.has("session_id")) headers.set("session_id", `${String(session).replace(/-r(?:l)?\d+$/, "")}-rl${state.salt}`);
       }
-      if (state.cookie && !headers.has("cookie")) headers.set("cookie", state.cookie);
       if (attempt) headers.set("x-client-request-id", randomUUID());
       await pacer.enter(signal);
       let response: Response;
       try { response = await rawFetch(request, { headers, body: JSON.stringify(body), signal }); }
       catch (err) {
-        signal.throwIfAborted();
+        if (signal.aborted || (err instanceof Error && err.name === "AbortError")) throw err;
         response = new Response(JSON.stringify({ error: { message: err instanceof Error ? err.message : String(err) } }), { status: 503, headers: { "Content-Type": "application/json" } });
       }
-      const cookie = extractCookieFromResponse(response);
-      if (cookie) state.cookie = cookie;
       let errorText = "";
       let status = response.status;
       let streamError = false;
@@ -1285,14 +1492,14 @@ export function installAgentRouterFetchHook(options: TransportOptions): Fetch {
           return withCompletion(response, () => pacer.end());
         }
       }
-      state.cookie = ""; headers.delete("cookie"); headers.delete("x-session-affinity"); headers.delete("affinity");
+      headers.delete("cookie"); headers.delete("x-session-affinity"); headers.delete("affinity");
       if (failure === "rate" || failure === "cluster") state.salt++;
       const delay = retryDelay(failure, attempt, response.headers, errorText, pacing);
       await response.body?.cancel().catch(() => {});
       await pacer.end();
       // Diagnostics intentionally omit request bodies, credentials and upstream error echoes.
-      await options.log?.(`Gateway ${failure} (${status}); retry ${attempt + 1}/${retries} after ${delay}ms`);
-      await arDebugLog(`Gateway ${failure} (${status}); retry ${attempt + 1}/${retries} after ${delay}ms`, options.stateDir);
+      await options.log?.(`Gateway ${failure} (${status}) [${loggedModel}]; retry ${attempt + 1}/${retries} after ${delay}ms`);
+      await arDebugLog(`Gateway ${failure} (${status}) [${loggedModel}]; retry ${attempt + 1}/${retries} after ${delay}ms`, options.stateDir);
       await wait(delay, signal);
     }
   };
@@ -1358,9 +1565,10 @@ function stripPromptCacheAnnotations(messages: Json[]): void {
 
 export function beforeProviderRequest(source: Json, protocol: Protocol, state?: PoisonRedactionState, escalate = false): Json {
   const payload = structuredClone(source);
+  if (protocol === "gemini") return payload;
   const isDeepSeek = String(payload.model ?? "").toLowerCase().includes("deepseek");
   if (isDeepSeek) delete payload.thinking;
-  if (Array.isArray(payload.tools)) sanitizeOpenAiTools(payload.tools, protocol === "anthropic");
+  if (!Array.isArray(payload.contents) && Array.isArray(payload.tools)) sanitizeOpenAiTools(payload.tools, protocol === "anthropic");
   if (protocol === "responses") {
     sanitizeResponsesInput(payload.input);
     delete payload.previous_response_id;
@@ -1406,9 +1614,10 @@ export function beforeProviderRequest(source: Json, protocol: Protocol, state?: 
 }
 
 export async function fetchLivePricing(baseURL = BASE_URL, fetcher: Fetch = fetch): Promise<ApiPricingModel[] | null> {
+  const origin = normalizeAgentRouterOrigin(baseURL);
   try {
-    const response = await fetcher(`${baseURL}/api/pricing`, {
-      headers: { "User-Agent": getOpenCodeUserAgent() },
+    const response = await fetcher(`${origin}/api/pricing`, {
+      headers: { "User-Agent": getOpenCodeUserAgent(), "x-agentrouter-probe": "1" },
       signal: AbortSignal.timeout(5000),
     });
     if (!response.ok) return null;
@@ -1418,13 +1627,16 @@ export async function fetchLivePricing(baseURL = BASE_URL, fetcher: Fetch = fetc
 }
 export async function fetchTokenUsage(apiKey: string, baseURL = BASE_URL, fetcher: Fetch = fetch, date = new Date()): Promise<number | null> {
   if (!apiKey) return null;
+  const origin = normalizeAgentRouterOrigin(baseURL);
   const y = date.getFullYear();
   const m = date.getMonth();
   const month = String(m + 1).padStart(2, "0");
   const endDay = new Date(y, m + 1, 0).getDate();
-  const url = `${baseURL}/v1/dashboard/billing/usage?start_date=${y}-${month}-01&end_date=${y}-${month}-${endDay}`;
+  const url = `${origin}/v1/dashboard/billing/usage?start_date=${y}-${month}-01&end_date=${y}-${month}-${endDay}`;
   try {
-    const response = await fetcher(url, { headers: { Authorization: `Bearer ${apiKey}`, "User-Agent": getOpenCodeUserAgent() } });
+    const response = await fetcher(url, {
+      headers: { Authorization: `Bearer ${apiKey}`, "User-Agent": getOpenCodeUserAgent(), "x-agentrouter-probe": "1" },
+    });
     if (!response.ok) return null;
     const data = await response.json() as { total_usage?: unknown };
     return typeof data.total_usage === "number" && Number.isFinite(data.total_usage) ? data.total_usage / QUOTA_UNITS_PER_USD : null;
@@ -1432,55 +1644,76 @@ export async function fetchTokenUsage(apiKey: string, baseURL = BASE_URL, fetche
 }
 // New-API / One-API reports usage in quota units, not dollars.
 export const QUOTA_UNITS_PER_USD = 500000;
-// Beijing hours at which each model's AgentRouter quota refreshes.
-export const QUOTA_REFRESH_HOURS_BEIJING: Record<string, number[]> = {};
-export function formatQuotaSchedule(): string {
-  const refreshes = Object.entries(QUOTA_REFRESH_HOURS_BEIJING)
-    .filter(([model]) => !DECOMMISSIONED_MODEL_IDS.has(model))
-    .map(([model, hours]) =>
-      `  • ${model}: next quota drop in ~${getBeijingCountdown(hours)} (${hours.map(h => `${String(h).padStart(2, "0")}:00`).join(" / ")} Beijing)`);
-  return refreshes.length ? ["Schedule & quotas:", ...refreshes].join("\n") : "";
-}
-export function getBeijingCountdown(targetHours: number[]): string {
-  const now = new Date();
-  const beijing = new Date(now.getTime() + 8 * 3600 * 1000);
-  const currentMinutes = beijing.getUTCHours() * 60 + beijing.getUTCMinutes();
-  let minDiff = Infinity;
-  for (const hour of targetHours) {
-    let diff = hour * 60 - currentMinutes;
-    if (diff <= 0) diff += 24 * 60;
-    if (diff < minDiff) minDiff = diff;
-  }
-  return `${Math.floor(minDiff / 60)}h ${minDiff % 60}m`;
-}
 export interface ModelProbeResult { model: string; status: "READY" | "QUOTA_EXHAUSTED" | "NOT_IN_TOKEN" | "FORBIDDEN" | "ERROR"; code: number; message?: string }
-export async function probeModelQuota(modelId: string, apiKey: string, isAnthropic: boolean, isResponsesApi?: boolean, baseURL = BASE_URL, fetcher: Fetch = fetch): Promise<ModelProbeResult> {
-  const model = { id: modelId, protocol: isAnthropic ? "anthropic" : (isResponsesApi ?? (KNOWN_MODEL_SPECS[modelId]?.api === "openai-responses" || modelId.startsWith("gpt-6") || modelId.includes("-sol"))) ? "responses" : "chat" };
-  const headers = new Headers({ "Content-Type": "application/json", "User-Agent": getOpenCodeUserAgent() });
-  let endpoint: string;
+export async function probeModelQuota(
+  modelId: string,
+  apiKey: string,
+  isAnthropic: boolean,
+  isResponsesApi?: boolean,
+  baseURL = BASE_URL,
+  fetcher: Fetch = fetch,
+  isGemini?: boolean,
+): Promise<ModelProbeResult> {
+  const origin = normalizeAgentRouterOrigin(baseURL);
+  const nativeGemini = !isAnthropic && (isGemini ?? (
+    KNOWN_MODEL_SPECS[modelId]?.providerType === "gemini" ||
+    modelId.toLowerCase().startsWith("gemini")
+  ));
+  const responses = !isAnthropic && !nativeGemini && (isResponsesApi ?? isModelResponsesApi(modelId));
+  const protocol: Protocol = isAnthropic ? "anthropic" : nativeGemini ? "gemini" : responses ? "responses" : "chat";
+  const headers = new Headers({
+    "Content-Type": "application/json",
+    "User-Agent": getOpenCodeUserAgent(),
+    "x-agentrouter-probe": "1",
+  });
+  let url: string;
   let body: Record<string, unknown>;
   // Probe output cap of 16 tokens is ported verbatim from upstream.
-  if (model.protocol === "anthropic") {
-    endpoint = "messages"; headers.set("x-api-key", apiKey); headers.set("anthropic-version", "2023-06-01");
-    body = { model: model.id, system: CANONICAL_OPENCODE_HEADER, messages: [{ role: "user", content: "ping" }], max_tokens: 16 };
-  } else {
+  if (protocol === "anthropic") {
+    url = `${origin}/v1/messages`;
+    headers.set("x-api-key", apiKey);
+    headers.set("anthropic-version", "2023-06-01");
+    body = { model: modelId, system: CANONICAL_OPENCODE_HEADER, messages: [{ role: "user", content: "ping" }], max_tokens: 16 };
+  } else if (protocol === "gemini") {
+    url = `${origin}/v1beta/models/${modelId}:generateContent`;
+    headers.set("x-goog-api-key", apiKey);
+    body = {
+      contents: [{ role: "user", parts: [{ text: "ping" }] }],
+      generationConfig: { maxOutputTokens: 16, thinkingConfig: { thinkingBudget: 128 } },
+    };
+  } else if (protocol === "responses") {
+    url = `${origin}/v1/responses`;
     headers.set("Authorization", `Bearer ${apiKey}`);
-    if (model.protocol === "responses") { endpoint = "responses"; body = { model: model.id, input: [{ role: "user", content: "ping" }], max_output_tokens: 16 }; }
-    else { endpoint = "chat/completions"; body = { model: model.id, messages: [{ role: "system", content: CANONICAL_OPENCODE_HEADER }, { role: "user", content: "ping" }], max_tokens: 16 }; }
+    body = { model: modelId, input: [{ role: "user", content: "ping" }], max_output_tokens: 16 };
+  } else {
+    url = `${origin}/v1/chat/completions`;
+    headers.set("Authorization", `Bearer ${apiKey}`);
+    body = { model: modelId, messages: [{ role: "system", content: CANONICAL_OPENCODE_HEADER }, { role: "user", content: "ping" }], max_tokens: 16 };
   }
   try {
-    const response = await fetcher(`${baseURL}/v1/${endpoint}`, { method: "POST", headers, body: JSON.stringify(body) });
-    if (response.ok) { await response.body?.cancel(); return { model: model.id, status: "READY", code: response.status }; }
+    const response = await fetcher(url, { method: "POST", headers, body: JSON.stringify(body) });
+    if (response.ok) { await response.body?.cancel(); return { model: modelId, status: "READY", code: response.status }; }
     const text = await response.text();
+    const invalidToken = response.status === 401 || /无效的令牌|invalid.*token/i.test(text);
     const quota = response.status === 402 || /quota|exhausted|budget pool/i.test(text);
     const permission = response.status === 403 || /无权访问模型|no permission|not allowed to access|model.*not.*enabled/i.test(text);
     const channel = response.status === 503 || /无可用渠道|no available channel/i.test(text);
     const status = quota ? "QUOTA_EXHAUSTED" : permission ? "NOT_IN_TOKEN" : "ERROR";
     // Preserve upstream classifications but never expose arbitrary gateway text that may echo secrets.
-    return { model: model.id, status, code: quota ? 402 : permission ? 403 : channel ? 503 : response.status,
-      message: permission ? "Model not enabled for this token in AgentRouter dashboard" : channel ? "Channel temporarily paused on gateway (503)" : undefined };
+    return {
+      model: modelId,
+      status,
+      code: invalidToken ? 401 : quota ? 402 : permission ? 403 : channel ? 503 : response.status,
+      message: invalidToken
+        ? "Invalid API token (401)"
+        : permission
+        ? "Model not enabled for this token in AgentRouter dashboard"
+        : channel
+        ? "Channel temporarily paused on gateway (503)"
+        : undefined,
+    };
   } catch (err) {
-    return { model: model.id, status: "ERROR", code: 0, message: err instanceof Error ? err.name : "Network error" };
+    return { model: modelId, status: "ERROR", code: 0, message: err instanceof Error ? err.name : "Network error" };
   }
 }
 
@@ -1506,6 +1739,52 @@ export async function manage(action: string, value?: string, options: Management
     await saveConfig({ ...config, apiKey: clean }, file);
     return "API key saved with owner-only permissions. Restart OpenCode to reload provider credentials.";
   }
+  if (action === "mirror") {
+    const arg = value?.trim();
+    const currentOrigin = settings.baseURL;
+    let targetOrigin = "";
+    if (!arg) {
+      targetOrigin = currentOrigin === DEFAULT_AGENTROUTER_ORIGIN ? MIRROR_AGENTROUTER_ORIGIN : DEFAULT_AGENTROUTER_ORIGIN;
+    } else {
+      const lower = arg.toLowerCase();
+      if (lower === "default" || lower === "main" || lower === "org") targetOrigin = DEFAULT_AGENTROUTER_ORIGIN;
+      else if (lower === "ps" || lower === "mirror" || lower === "backup") targetOrigin = MIRROR_AGENTROUTER_ORIGIN;
+      else if (/^https?:\/\//i.test(arg)) {
+        targetOrigin = normalizeAgentRouterOrigin(arg);
+        validateConfig({ baseURL: targetOrigin });
+      } else {
+        throw new Error(`Invalid mirror target: ${arg}. Use default, ps, or an HTTP(S) URL.`);
+      }
+    }
+    const nextConfig: AgentRouterConfig = { ...config, baseURL: targetOrigin };
+    delete nextConfig.baseUrl;
+    await saveConfig(nextConfig, file);
+    const envBaseOverride = Boolean(process.env.AGENTROUTER_BASE_URL);
+    if (envBaseOverride) process.env.AGENTROUTER_BASE_URL = targetOrigin;
+    const pricing = await loadCachedPricing(dir);
+    await options.reloadModels?.(toOpenCodeModelSpecs(pricing, targetOrigin));
+    const status = options.reloadModels ? "Models reloaded." : "Restart OpenCode to apply.";
+    return `Gateway origin switched to ${targetOrigin}. ${status}${envBaseOverride ? " (Note: AGENTROUTER_BASE_URL env var will override agentrouter.json on restart.)" : ""}`;
+  }
+  if (action === "fallback") {
+    const arg = value?.trim();
+    if (!arg) {
+      return `Current fallback model: ${config.fallbackModel || "auto (gpt-6.2-sol -> deepseek-v4.1-flash)"}`;
+    }
+    const lower = arg.toLowerCase();
+    if (lower === "auto" || lower === "reset" || lower === "off" || lower === "default") {
+      const nextConfig: AgentRouterConfig = { ...config };
+      delete nextConfig.fallbackModel;
+      await saveConfig(nextConfig, file);
+      return "Fallback model reset to automatic selection.";
+    }
+    const cleanModel = arg.replace(/^agentrouter(?:-[a-z]+)?\//i, "");
+    if (DECOMMISSIONED_MODEL_IDS.has(cleanModel)) {
+      throw new Error(`Model ${cleanModel} is decommissioned and cannot be used as fallback.`);
+    }
+    await saveConfig({ ...config, fallbackModel: cleanModel }, file);
+    return `Fallback model set to ${cleanModel}.`;
+  }
   if (action === "pacing") {
     if (value === undefined) return `Current pacing: ${settings.minIntervalMs} ms`;
     const text = value.trim();
@@ -1520,30 +1799,43 @@ export async function manage(action: string, value?: string, options: Management
     const live = await fetchLivePricing(settings.baseURL, raw);
     if (live) await saveCachedPricing(live, dir);
     const pricing = live ?? await loadCachedPricing(dir);
-    const models = toOpenCodeModelSpecs(pricing);
+    const models = toOpenCodeModelSpecs(pricing, settings.baseURL);
     if (action !== "check") await options.reloadModels?.(models);
     if (action === "sync") {
       const source = live ? "refreshed from gateway" : pricing ? "loaded from cache" : "loaded from built-in defaults";
       const status = options.reloadModels ? "Models reloaded." : "Restart OpenCode to register changes.";
       return `Catalog ${source}. ${status}\n${models.map(m => `${providerFor(m)}/${m.id}`).join("\n")}`;
     }
-    if (action === "pricing") return `AgentRouter ${live ? "live" : pricing ? "cached" : "upstream fallback"} pricing (USD / million tokens)\n\nModel | Input | Output | Cache read | Protocol\n${models.map(m => `${m.id} | $${m.cost.input.toFixed(2)} | $${m.cost.output.toFixed(2)} | ${m.cost.cache_read === undefined ? "unknown" : `$${m.cost.cache_read.toFixed(2)}`} | ${m.protocol}`).join("\n")}`;
+    if (action === "pricing") {
+      return `AgentRouter ${live ? "live" : pricing ? "cached" : "upstream fallback"} pricing (USD / million tokens)\n\nModel | Input | Output | Cache read | Groups | Protocol\n${models.map(m => `${m.id} | $${m.cost.input.toFixed(2)} | $${m.cost.output.toFixed(2)} | ${m.cost.cache_read === undefined ? "unknown" : `$${m.cost.cache_read.toFixed(2)}`} | ${formatModelGroups(m.groups)} | ${m.protocol}`).join("\n")}`;
+    }
     if (!key) throw new Error("No AgentRouter API key: use /connect → AgentRouter in OpenCode or AGENTROUTER_API_KEY for the CLI");
-    // Probes are real generation requests; pacing is shared with normal traffic.
-    // Disable retries for diagnostics so a health check reports the actual gateway status.
+    // Probes are real generation requests; bypass retries so health checks report actual gateway status.
     const transport = installAgentRouterFetchHook({ baseURL: settings.baseURL, stateDir: dir, minIntervalMs: settings.minIntervalMs, maxRetries: 0, fetch: raw });
-    const probeModels = live ? models :
-      FLAGSHIP_MODELS.map(id => models.find(model => `${providerFor(model)}/${model.id}` === id)!).filter(Boolean);
+    const probeModels = models.length > 0 ? models : toOpenCodeModelSpecs(null, settings.baseURL);
     const [usage, probes] = await Promise.all([
       fetchTokenUsage(key, settings.baseURL, raw),
-      Promise.all(probeModels.map(model => probeModelQuota(model.id, key, model.protocol === "anthropic", model.protocol === "responses", settings.baseURL, transport))),
+      Promise.all(probeModels.map(model => probeModelQuota(
+        model.id,
+        key,
+        model.protocol === "anthropic",
+        model.protocol === "responses",
+        settings.baseURL,
+        transport,
+        model.protocol === "gemini",
+      ))),
     ]);
-    const schedule = formatQuotaSchedule();
-    return `AgentRouter health (probes use tokens)\nMonthly spend: ${usage === null ? "unavailable" : `$${usage.toFixed(4)}`}\n${probes.map(p => `${p.model}: ${p.status} (HTTP ${p.code})${p.message ? ` — ${p.message}` : ""}`).join("\n")}${schedule ? `\n\n${schedule}` : ""}`;
+    const hasInvalidToken = probes.some(p => p.code === 401 || /无效的令牌|invalid.*token/i.test(p.message ?? ""));
+    const tokenLine = usage !== null
+      ? `Monthly spend: $${usage.toFixed(4)}`
+      : hasInvalidToken
+      ? "Token status: Invalid (401)"
+      : "Monthly spend: unavailable";
+    return `AgentRouter health (probes use tokens)\n${tokenLine}\n${probes.map(p => `${p.model}: ${p.status} (HTTP ${p.code})${p.message ? ` — ${p.message}` : ""}`).join("\n")}`;
   }
-  if (action !== "status" && action !== "") throw new Error(`Unknown action: ${action}. Use status, check, pricing, sync, pacing or key.`);
+  if (action !== "status" && action !== "") throw new Error(`Unknown action: ${action}. Use status, check, pricing, sync, mirror, fallback, pacing or key.`);
   const usage = key ? await fetchTokenUsage(key, settings.baseURL, raw) : null;
-  return `AgentRouter for OpenCode\nEndpoint: ${settings.baseURL}\nAPI key: ${key ? "configured" : "not configured"}\nMonthly spend: ${usage === null ? "unavailable" : `$${usage.toFixed(4)}`}\nPacing: ${settings.minIntervalMs} ms\nMax transport retries: ${settings.maxRetries}\nCommands: /agentrouter_status, /agentrouter_pricing, /agentrouter_sync, /agentrouter_check (uses tokens), /agentrouter_pacing [ms], /agentrouter_key <key>.`;
+  return `AgentRouter for OpenCode\nEndpoint: ${settings.baseURL}\nFallback: ${config.fallbackModel || "auto"}\nAPI key: ${key ? "configured" : "not configured"}\nMonthly spend: ${usage === null ? "unavailable" : `$${usage.toFixed(4)}`}\nPacing: ${settings.minIntervalMs} ms\nMax transport retries: ${settings.maxRetries}\nCommands: /agentrouter_status, /agentrouter_pricing, /agentrouter_sync, /agentrouter_check (uses tokens), /agentrouter_mirror [default|ps|<url>], /agentrouter_fallback [model|auto], /agentrouter_pacing [ms], /agentrouter_key <key>.`;
 }
 
 export function normalizeCommandAction(action: string): string {
@@ -1554,6 +1846,7 @@ export function normalizeCommandAction(action: string): string {
     case "throttle": return "pacing";
     case "price": case "models": return "pricing";
     case "quota": case "status-live": return "check";
+    case "endpoint": case "origin": return "mirror";
     default: return action.toLowerCase();
   }
 }
@@ -1563,15 +1856,37 @@ const INTEGRATION_ID = "agentrouter";
 function toModel(spec: OpenCodeModelSpec): Model.Info {
   const id = Model.ID.make(spec.id);
   const providerID = Provider.ID.make(providerFor(spec));
+  const geminiLevels = spec.thinkingLevelMap
+    ? Object.entries(spec.thinkingLevelMap).filter(([, level]) => typeof level === "string").map(([key, level]) => [key, level as string] as const)
+    : [["low", "low"], ["medium", "medium"], ["high", "high"]] as const;
   return {
-    ...Model.Info.default(providerID, id), name: spec.name,
-    package: spec.protocol === "responses" ? "aisdk:@ai-sdk/openai" : spec.protocol === "anthropic" ? "aisdk:@ai-sdk/anthropic" : "aisdk:@ai-sdk/openai-compatible",
+    ...Model.Info.default(providerID, id),
+    name: spec.name,
+    package: spec.protocol === "responses"
+      ? "aisdk:@ai-sdk/openai"
+      : spec.protocol === "anthropic"
+      ? "aisdk:@ai-sdk/anthropic"
+      : spec.protocol === "gemini"
+      ? "aisdk:@ai-sdk/google"
+      : "aisdk:@ai-sdk/openai-compatible",
     capabilities: { tools: true, input: spec.image ? ["text", "image"] : ["text"], output: ["text"] },
     limit: { context: spec.context, output: spec.output },
-    cost: [{ input: Money.USDPerMillionTokens.make(spec.cost.input), output: Money.USDPerMillionTokens.make(spec.cost.output), cache: { read: Money.USDPerMillionTokens.make(spec.cost.cache_read ?? 0), write: Money.USDPerMillionTokens.make(spec.cost.cache_write ?? 0) } }],
+    cost: [{
+      input: Money.USDPerMillionTokens.make(spec.cost.input),
+      output: Money.USDPerMillionTokens.make(spec.cost.output),
+      cache: {
+        read: Money.USDPerMillionTokens.make(spec.cost.cache_read ?? 0),
+        write: Money.USDPerMillionTokens.make(spec.cost.cache_write ?? 0),
+      },
+    }],
     ...(spec.id.includes("deepseek") ? { compatibility: { reasoningField: "reasoning_content", requireReasoning: true, maxTokensField: "max_tokens" } } : {}),
-    variants: spec.protocol === "responses" ? ["low", "medium", "high"].map(level => ({ id: Model.VariantID.make(level), body: { reasoning: { effort: level } } })) :
-      spec.protocol === "anthropic" ? ["low", "medium", "high"].map(level => ({ id: Model.VariantID.make(level), body: { thinking: { type: "adaptive" }, output_config: { effort: level } } })) : [],
+    variants: spec.protocol === "responses"
+      ? ["low", "medium", "high"].map(level => ({ id: Model.VariantID.make(level), body: { reasoning: { effort: level } } }))
+      : spec.protocol === "anthropic"
+      ? ["low", "medium", "high"].map(level => ({ id: Model.VariantID.make(level), body: { thinking: { type: "adaptive" }, output_config: { effort: level } } }))
+      : spec.protocol === "gemini"
+      ? geminiLevels.map(([variantId, level]) => ({ id: Model.VariantID.make(variantId), body: { thinkingConfig: { includeThoughts: true, thinkingLevel: level } } }))
+      : [],
   };
 }
 export default Plugin.define({
@@ -1581,9 +1896,9 @@ export default Plugin.define({
     let settings = effectiveConfig(await loadConfig());
     const live = await fetchLivePricing(settings.baseURL);
     if (live) await saveCachedPricing(live, dir).catch(() => {});
-    let models = toOpenCodeModelSpecs(live ?? await loadCachedPricing(dir));
+    let models = toOpenCodeModelSpecs(live ?? await loadCachedPricing(dir), settings.baseURL);
     const pacer = new Pacer(dir, () => settings.minIntervalMs);
-    const isOurs = (providerID: string) => Object.values(PROVIDERS).some(id => id === providerID);
+    const isOurs = (providerID: string) => providerID === PROVIDER_ID || (LEGACY_PROVIDER_NAMES as readonly string[]).includes(providerID);
     const getEffectiveApiKey = async () => {
       const env = environmentKey() || normalizeApiKey(settings.apiKey);
       if (env) return env;
@@ -1597,33 +1912,32 @@ export default Plugin.define({
       editor.update(INTEGRATION_ID, i => { i.name = "AgentRouter"; });
     });
     await ctx.provider.transform(editor => {
-      // Hide the deprecated built-in models.dev AgentRouter catalog; the plugin registers its own live providers below.
-      editor.remove(Provider.ID.make("agentrouter"));
-      for (const value of Object.values(PROVIDERS)) {
-        const id = Provider.ID.make(value);
-        const apiKey = environmentKey() || settings.apiKey;
-        const anthropic = value !== PROVIDERS.openai;
-        editor.add({
-          info: {
-            id,
-            name: anthropic ? "AgentRouter Claude" : "AgentRouter OpenAI",
-            activation: apiKey ? "enabled" : "auto",
-            integrationID: Integration.ID.make(INTEGRATION_ID),
-            package: anthropic ? "aisdk:@ai-sdk/anthropic" : "aisdk:@ai-sdk/openai-compatible",
-            settings: { baseURL: `${settings.baseURL}/v1`, ...(apiKey ? { apiKey } : {}), transport: "http", encoding: "none" },
-          },
-          models: models.filter(m => providerFor(m) === value).map(toModel),
-        });
-      }
+      // Replace built-in models.dev AgentRouter and any legacy split providers with the unified agentrouter provider.
+      editor.remove(Provider.ID.make(PROVIDER_ID));
+      for (const legacy of LEGACY_PROVIDER_NAMES) editor.remove(Provider.ID.make(legacy));
+      const apiKey = environmentKey() || settings.apiKey;
+      editor.add({
+        info: {
+          id: Provider.ID.make(PROVIDER_ID),
+          name: "AgentRouter",
+          activation: apiKey ? "enabled" : "auto",
+          integrationID: Integration.ID.make(INTEGRATION_ID),
+          package: "aisdk:@ai-sdk/openai-compatible",
+          settings: { baseURL: `${settings.baseURL}/v1`, ...(apiKey ? { apiKey } : {}), transport: "http", encoding: "none" },
+        },
+        models: models.map(toModel),
+      });
     });
     await ctx.aisdk.hook("sdk", async event => {
       if (!isOurs(event.model.providerID)) return;
       const spec = models.find(m => m.id === event.model.modelID);
-      const transport = installAgentRouterFetchHook({ ...settings, minIntervalMs: () => settings.minIntervalMs, stateDir: dir, pacer, fetch: event.options.fetch });
-      const options = { ...event.options, baseURL: event.options.baseURL ?? `${settings.baseURL}/v1`, apiKey: normalizeApiKey(event.options.apiKey) || await getEffectiveApiKey(), fetch: ((input, init) => transport(input, init)) as typeof transport };
-      if (spec?.protocol === "responses") event.sdk = createOpenAI(options);
-      else if (spec?.protocol === "anthropic") event.sdk = createAnthropic(options);
-      else event.sdk = createOpenAICompatible({ ...options, name: event.model.providerID });
+      const origin = normalizeAgentRouterOrigin(event.options.baseURL ?? settings.baseURL);
+      const transport = installAgentRouterFetchHook({ ...settings, baseURL: origin, minIntervalMs: () => settings.minIntervalMs, stateDir: dir, pacer, fetch: event.options.fetch });
+      const baseOptions = { ...event.options, apiKey: normalizeApiKey(event.options.apiKey) || await getEffectiveApiKey(), fetch: ((input, init) => transport(input, init)) as typeof transport };
+      if (spec?.protocol === "gemini") event.sdk = createGoogleGenerativeAI({ ...baseOptions, baseURL: `${origin}/v1beta` });
+      else if (spec?.protocol === "responses") event.sdk = createOpenAI({ ...baseOptions, baseURL: `${origin}/v1` });
+      else if (spec?.protocol === "anthropic") event.sdk = createAnthropic({ ...baseOptions, baseURL: `${origin}/v1` });
+      else event.sdk = createOpenAICompatible({ ...baseOptions, baseURL: `${origin}/v1`, name: event.model.providerID });
     });
     await ctx.aisdk.hook("language", event => {
       if (!isOurs(event.model.providerID)) return;
@@ -1632,11 +1946,12 @@ export default Plugin.define({
     });
     for (const name of ["context", "compaction", "title", "generate"] as const) await ctx.session.hook(name, event => {
       if (!isOurs(event.model.providerID)) return;
-      event.options.promptCacheKey = event.sessionID;
+      const protocol = models.find(m => m.id === event.model.id)?.protocol;
+      if (protocol !== "gemini") event.options.promptCacheKey = event.sessionID;
       // Stateless history: with the SDK default (store=true) prior assistant output is serialized as
       // `item_reference` objects, which the gateway-side sanitizer cannot resolve. Must be set here,
       // before SDK serialization; the fetch hook runs too late.
-      if (models.find(m => m.id === event.model.id)?.protocol === "responses") event.options.store = false;
+      if (protocol === "responses") event.options.store = false;
       if (name === "compaction") {
         // Native OpenCode request copy: keep call IDs/names, omit argument/result dumps, preserve persisted history.
         event.messages = event.messages.map(message => ({ ...message, content: message.content.filter(part => part.type !== "reasoning").map(part =>
@@ -1657,11 +1972,14 @@ export default Plugin.define({
         stateDirectory: dir,
         getKey: getEffectiveApiKey,
         reloadModels: async catalog => {
+          settings = effectiveConfig(await loadConfig());
           models = catalog;
           await ctx.provider.reload();
         },
       });
-      if (action === "key" || (action === "pacing" && value !== undefined)) settings = effectiveConfig(await loadConfig());
+      if (action === "key" || action === "mirror" || action === "fallback" || (action === "pacing" && value !== undefined)) {
+        settings = effectiveConfig(await loadConfig());
+      }
       if (action === "key") {
         await ctx.provider.reload();
         return report.replace("Restart OpenCode to reload provider credentials.", "Provider credentials reloaded.");
@@ -1670,15 +1988,18 @@ export default Plugin.define({
     };
     await ctx.command.transform(editor => {
       for (const [action, description] of [
-        ["status", "Show AgentRouter status and monthly spend"],
+        ["status", "Show AgentRouter status, gateway, and monthly spend"],
         ["pricing", "Show AgentRouter model pricing and reload models"],
         ["sync", "Refresh the AgentRouter model catalog and reload models"],
         ["check", "Check AgentRouter model availability (uses tokens)"],
+        ["mirror", "Toggle AgentRouter mirror (agentrouter.org <-> ps.air-outer.com) or set a custom URL"],
+        ["fallback", "Show or set preferred AgentRouter fallback model (<model|auto>)"],
         ["pacing", "Show request pacing or set it with a millisecond value"],
         ["key", "Save an AgentRouter API key and reload credentials; prefer /connect"],
       ] as const) {
         editor.add({ name: `agentrouter_${action}`, description, async execute(input) {
-          const value = action === "pacing" || action === "key" ? input.prompt.text.trim() || undefined : undefined;
+          const takesValue = action === "pacing" || action === "key" || action === "mirror" || action === "fallback";
+          const value = takesValue ? input.prompt.text.trim() || undefined : undefined;
           const text = await execute(action, value);
           // OpenCode renders the description in the transcript and sends text to the model.
           await ctx.session.synthetic({

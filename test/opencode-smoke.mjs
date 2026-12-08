@@ -17,22 +17,27 @@ const home = await mkdtemp(join(tmpdir(), "opencode-agentrouter-smoke-"));
 const password = "local-smoke-test-password";
 const initialKey = "local-agentrouter-test";
 const updatedKey = "local-agentrouter-updated";
-const probePaths = ["/v1/responses", "/v1/chat/completions", "/v1/messages"];
+const probePaths = ["/v1/responses", "/v1/chat/completions", "/v1/messages", "/v1beta/models/gemini-4-neon:generateContent"];
 const requests = [];
 let offline = false;
-let catalog = [["gpt-6.2-sol", "openai"], ["smoke-chat", "openai"], ["smoke-messages", "anthropic"]];
+let catalog = [
+  ["gpt-6.2-sol", "openai", ["default", "core"]],
+  ["smoke-chat", "openai", ["default"]],
+  ["smoke-messages", "anthropic", ["core"]],
+  ["gemini-4-neon", "gemini", ["core", "svip"]],
+];
 
 const gateway = createServer(async (req, res) => {
   let body = "";
   for await (const chunk of req) body += chunk;
   const path = new URL(req.url, "http://localhost").pathname;
-  const key = req.headers["x-api-key"] ?? req.headers.authorization?.replace(/^Bearer /, "");
+  const key = req.headers["x-api-key"] ?? req.headers["x-goog-api-key"] ?? req.headers.authorization?.replace(/^Bearer /, "");
   requests.push({ path, key, method: req.method, body: body ? JSON.parse(body) : undefined });
   res.setHeader("Content-Type", "application/json");
   if (path === "/api/pricing") {
     res.statusCode = offline ? 503 : 200;
-    res.end(JSON.stringify({ success: !offline, data: catalog.map(([model_name, endpoint]) => ({
-      model_name, supported_endpoint_types: [endpoint], model_ratio: 2, completion_ratio: 3,
+    res.end(JSON.stringify({ success: !offline, data: catalog.map(([model_name, endpoint, enable_groups]) => ({
+      model_name, supported_endpoint_types: [endpoint], model_ratio: 2, completion_ratio: 3, enable_groups,
     })) }));
   } else if (![initialKey, updatedKey].includes(key)) {
     res.writeHead(401).end('{}');
@@ -43,7 +48,7 @@ const gateway = createServer(async (req, res) => {
   } else if (path === "/v1/messages") {
     res.writeHead(403).end('{"message":"model not enabled"}');
   } else {
-    res.writeHead(path === "/v1/responses" ? 200 : 404).end('{}');
+    res.writeHead(path === "/v1/responses" || path.startsWith("/v1beta/models/") ? 200 : 404).end('{}');
   }
 });
 
@@ -71,14 +76,14 @@ function checkProbes(firstRequest, key) {
   assert.deepEqual(probes.map(req => req.path).sort(), [...probePaths].sort());
   for (const req of probes) {
     assert.equal(req.key, key);
-    assert.equal(req.body.max_tokens ?? req.body.max_output_tokens, 16);
+    assert.equal(req.body.max_tokens ?? req.body.max_output_tokens ?? req.body.generationConfig?.maxOutputTokens, 16);
   }
 }
 
 const initialSpend = /Monthly spend: \$0\.2500/;
 const updatedSpend = /Monthly spend: \$0\.5000/;
-const pricing = /gpt-6\.2-sol \| \$4\.00 \| \$12\.00 \| \$0\.00 \| responses/;
-const health = /gpt-6\.2-sol: READY \(HTTP 200\)[\s\S]*smoke-chat: QUOTA_EXHAUSTED \(HTTP 402\)[\s\S]*smoke-messages: NOT_IN_TOKEN \(HTTP 403\)/;
+const pricing = /gpt-6\.2-sol \| \$4\.00 \| \$12\.00 \| \$0\.00 \| default\+ \| responses/;
+const health = /gpt-6\.2-sol: READY \(HTTP 200\)[\s\S]*smoke-chat: QUOTA_EXHAUSTED \(HTTP 402\)[\s\S]*smoke-messages: NOT_IN_TOKEN \(HTTP 403\)[\s\S]*gemini-4-neon: READY \(HTTP 200\)/;
 
 async function checkCli(baseURL) {
   const { cwd, env, settings } = await fixture("cli", baseURL);
@@ -97,7 +102,7 @@ async function checkCli(baseURL) {
   assert.match(await output("status"), updatedSpend);
   for (const action of ["pricing", "price", "models"]) assert.match(await output(action), pricing);
   for (const action of ["sync", "enable-models"]) {
-    assert.match(await output(action), /refreshed from gateway[\s\S]*agentrouter-clode\/smoke-messages/);
+    assert.match(await output(action), /refreshed from gateway[\s\S]*agentrouter\/smoke-messages[\s\S]*agentrouter\/gemini-4-neon/);
   }
   for (const action of ["check", "quota", "status-live"]) {
     const firstRequest = requests.length;
@@ -145,7 +150,7 @@ async function checkOpenCode(baseURL) {
       return text ? JSON.parse(text).data : undefined;
     }
 
-    const commands = ["status", "pricing", "sync", "check", "pacing", "key"].map(name => `agentrouter_${name}`).sort();
+    const commands = ["status", "pricing", "sync", "check", "mirror", "fallback", "pacing", "key"].map(name => `agentrouter_${name}`).sort();
     for (let attempt = 0; ; attempt++) {
       const registered = await api("/api/command");
       const actual = registered.map(command => command.name)
@@ -159,7 +164,7 @@ async function checkOpenCode(baseURL) {
 
     const session = await api("/api/session", { title: "AgentRouter command smoke test" });
     const path = `/api/session/${session.id}`;
-    const models = async () => (await api("/api/model")).filter(model => /^agentrouter-(openai|clode)$/.test(model.providerID))
+    const models = async () => (await api("/api/model")).filter(model => model.providerID === "agentrouter")
       .map(model => `${model.providerID}/${model.id}`).sort();
     const previous = new Set();
     async function slash(action, text = "", delivery) {
@@ -195,21 +200,27 @@ async function checkOpenCode(baseURL) {
       baseURL, minIntervalMs: 5, maxRetries: 1, apiKey: updatedKey,
     });
 
-    assert((await models()).includes("agentrouter-openai/smoke-chat"));
-    catalog = [["smoke-new", "openai-response"]];
+    assert((await models()).includes("agentrouter/smoke-chat"));
+    assert((await models()).includes("agentrouter/gemini-4-neon"));
+    catalog = [["smoke-new", "openai-response", ["default"]]];
     assert.match(await slash("sync"), /refreshed from gateway\. Models reloaded\./);
-    assert.deepEqual(await models(), ["agentrouter-openai/smoke-new"]);
+    assert.deepEqual(await models(), ["agentrouter/smoke-new"]);
 
     offline = true;
     assert.match(await slash("sync"), /loaded from cache\. Models reloaded\./);
     assert.match(await slash("pricing"), /cached pricing[\s\S]*smoke-new/);
-    assert.deepEqual(await models(), ["agentrouter-openai/smoke-new"]);
+    assert.deepEqual(await models(), ["agentrouter/smoke-new"]);
 
     offline = false;
-    catalog = [["smoke-repriced", "anthropic"]];
+    catalog = [["smoke-repriced", "anthropic", ["core"]]];
     assert.match(await slash("pricing"), /live pricing[\s\S]*smoke-repriced/);
-    assert.deepEqual(await models(), ["agentrouter-clode/smoke-repriced"]);
-    console.log("OpenCode: all six slash commands passed through the session API");
+    assert.deepEqual(await models(), ["agentrouter/smoke-repriced"]);
+
+    assert.match(await slash("fallback", "deepseek-v4.1-flash"), /Fallback model set to deepseek-v4\.1-flash/);
+    assert.match(await slash("fallback", "auto"), /Fallback model reset to automatic/);
+    assert.match(await slash("mirror", "ps"), /https:\/\/ps\.air-outer\.com/);
+    assert.match(await slash("mirror", baseURL), new RegExp(baseURL.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    console.log("OpenCode: all eight slash commands passed through the session API");
   } finally {
     lines.close();
     server.kill();

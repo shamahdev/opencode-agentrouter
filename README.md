@@ -35,9 +35,9 @@ Use the checkout's absolute path in your OpenCode configuration:
 
 ### Authenticate
 
-Use `/connect` → **AgentRouter**. Both provider families share the host integration's credentials. The upstream environment variables `AGENTROUTER_API_KEY` and `AGENT_ROUTER_API_KEY` also work.
+Use `/connect` → **AgentRouter**. All models are registered under the unified `agentrouter` provider with per-model protocol routing (`/v1/responses`, `/v1/chat/completions`, `/v1/messages`, and native Gemini `/v1beta` via `@ai-sdk/google`). The upstream environment variables `AGENTROUTER_API_KEY`, `AGENT_ROUTER_API_KEY`, and `AGENTROUTER_BASE_URL` also work.
 
-Select a model in `/models`. The plugin fetches AgentRouter's `/api/pricing` catalog at startup. If the gateway is unreachable, it uses the last cached catalog or built-in defaults if no cache exists. Run `/agentrouter_sync` to refresh the picker without restarting OpenCode. The catalog lists gateway models; your API key may have access to only some of them.
+Select a model in `/models`. The plugin fetches AgentRouter's `/api/pricing` catalog at startup. If the gateway is unreachable, it uses the last cached catalog or built-in defaults (`gpt-6.2-sol`, `gpt-6.2-astra`, `deepseek-v4.1-flash`, `gemini-4-carbon`, `gemini-4-neon`) if no cache exists. Run `/agentrouter_sync` to refresh the picker without restarting OpenCode. The catalog lists gateway models; your API key may have access to only some of them.
 
 ## Commands
 
@@ -45,10 +45,12 @@ Each OpenCode action has its own slash command:
 
 | Command | Description |
 |---|---|
-| `/agentrouter_status` | Show status, endpoint, monthly spend, pacing, and retries. |
-| `/agentrouter_pricing` | Show model pricing and protocols; refresh the catalog and reload models. |
+| `/agentrouter_status` | Show status, gateway endpoint, fallback model, monthly spend, pacing, and retries. |
+| `/agentrouter_pricing` | Show model pricing, account groups, and protocols; refresh the catalog and reload models. |
 | `/agentrouter_sync` | Refresh the model catalog and reload models. |
-| `/agentrouter_check` | Check model availability, monthly spend, and quota refresh countdowns. Makes real API requests and consumes tokens. |
+| `/agentrouter_check` | Check model availability and monthly spend (or invalid token status). Makes real API requests and consumes tokens. |
+| `/agentrouter_mirror [default\|ps\|<url>]` | Toggle between `https://agentrouter.org` and `https://ps.air-outer.com`, or set a custom gateway URL and reload models. |
+| `/agentrouter_fallback [model\|auto]` | Show or set the preferred fallback model (or reset to `auto`). |
 | `/agentrouter_pacing` | Show the current minimum request interval. |
 | `/agentrouter_pacing <ms>` | Set the minimum request interval in milliseconds. Applies to new requests. |
 | `/agentrouter_key <key>` | Save an API key and reload credentials. |
@@ -75,9 +77,9 @@ Pi paths are replaced by OpenCode/XDG paths:
 - A stream that fails mid-response without an error payload is patched with an `upstream_cluster_crash` error. For the known crash signatures, the plugin retries after 30 seconds, up to 3 attempts; after that OpenCode's own retry decision applies.
 - Monthly spend is reported in USD; the gateway's quota units are converted at 500,000 units per dollar.
 
-In addition to upstream's `apiKey` and `minIntervalMs`, this adaptation accepts:
+In addition to upstream's `apiKey`, `minIntervalMs`, `baseURL` (or `baseUrl`), and `fallbackModel`, this adaptation accepts:
 
-- `baseURL`: gateway root without `/v1`; defaults to `https://agentrouter.org`.
+- `baseURL`: gateway root without `/v1` or `/v1beta`; defaults to `https://agentrouter.org` (mirror: `https://ps.air-outer.com`).
 - `maxRetries`: transport retry count; defaults to upstream's ten retries. Set `0` to disable plugin retries. OpenCode may also apply its own retry policy.
 
 

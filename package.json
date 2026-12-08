@@ -51,8 +51,10 @@
     "opencode",
     "opencode-plugin",
     "agentrouter",
+    "ps.air-outer.com",
     "openai",
-    "anthropic"
+    "anthropic",
+    "gemini"
   ],
   "devDependencies": {
     "@opencode/plugin": "2.1.4",
@@ -69,6 +71,7 @@
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^3.0.135",
+    "@ai-sdk/google": "^3.0.152",
     "@ai-sdk/openai": "^3.0.134",
     "@ai-sdk/openai-compatible": "^2.0.87"
   }
