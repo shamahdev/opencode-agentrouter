@@ -30,20 +30,22 @@ export type Fetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Re
 function knownModel(
   id: string, name: string, protocol: Protocol, contextWindow: number, maxTokens: number,
   inputPrice: number, outputPrice: number, cacheReadPrice = 0,
-  extra: Partial<Pick<ModelSpec, "input" | "thinkingLevelMap" | "headers">> = {},
+  extra: Partial<Pick<ModelSpec, "input" | "thinkingLevelMap" | "headers" | "registerOffline">> = {},
 ): ModelSpec {
   const anthropic = protocol === "anthropic";
   const gemini = protocol === "gemini";
+  const responses = protocol === "responses";
   return {
     id,
     name,
     providerType: gemini ? "gemini" : anthropic ? "anthropic" : "openai",
-    ...(protocol === "responses" ? { api: "openai-responses" } : {}),
+    ...(responses ? { api: "openai-responses" } : {}),
     ...(gemini ? { api: "google-generative-ai" } : {}),
     ...(extra.input ? { input: extra.input } : protocol === "chat" ? {} : { input: ["text", "image"] }),
     contextWindow,
     maxTokens,
     reasoning: true,
+    ...(extra.registerOffline !== undefined ? { registerOffline: extra.registerOffline } : {}),
     ...(extra.thinkingLevelMap ? { thinkingLevelMap: extra.thinkingLevelMap } : {}),
     ...(extra.headers ? { headers: extra.headers } : {}),
     ...(gemini ? {} : {
@@ -52,6 +54,9 @@ function knownModel(
         allowEmptySignature: true,
         sendSessionAffinityHeaders: true,
         supportsEagerToolInputStreaming: false,
+      } : responses ? {
+        sendSessionAffinityHeaders: false,
+        supportsStrictMode: true,
       } : { sendSessionAffinityHeaders: false },
     }),
     cost: {
@@ -65,9 +70,12 @@ function knownModel(
 
 // Keep specs for retired models so they retain their names and settings if the gateway lists them again.
 export const KNOWN_MODEL_SPECS: Record<string, ModelSpec> = Object.fromEntries([
-  knownModel("gpt-6.2-sol", "GPT 6.2 Sol", "responses", 1050000, 128000, 12, 60),
-  knownModel("gpt-6.2-astra", "GPT 6.2 Astra", "responses", 1048576, 131072, 10, 50),
-  knownModel("deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "chat", 1048576, 65536, 8, 32, 0, { input: ["text", "image"] }),
+  knownModel("gpt-6.2-sol", "GPT 6.2 Sol", "responses", 1050000, 128000, 4, 20),
+  knownModel("gpt-6.2-astra", "GPT 6.2 Astra", "responses", 1050000, 128000, 8, 40),
+  knownModel("deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "chat", 1048576, 65536, 8, 32, 0, {
+    input: ["text", "image"],
+    registerOffline: false,
+  }),
   knownModel("gemini-4-carbon", "Gemini 4 Carbon", "gemini", 1048576, 65536, 4, 20, 0, {
     thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: null, max: null },
   }),
@@ -99,6 +107,7 @@ export interface ModelSpec {
   contextWindow: number;
   maxTokens: number;
   reasoning: boolean;
+  registerOffline?: boolean;
   thinkingLevelMap?: Record<string, string | null>;
   compat?: Record<string, any>;
   cost?: {
@@ -123,7 +132,6 @@ export interface ApiPricingModel {
 export const FLAGSHIP_MODELS: string[] = [
   "agentrouter/gpt-6.2-sol",
   "agentrouter/gpt-6.2-astra",
-  "agentrouter/deepseek-v4.1-flash",
 ];
 
 export const DECOMMISSIONED_MODEL_IDS = new Set<string>([
@@ -960,11 +968,39 @@ export function isSameWireApi(urlStr: string, targetModelId: string): boolean {
   return false;
 }
 
+export function isPublicAgentRouterGroups(groups?: string[]): boolean {
+  if (!Array.isArray(groups) || groups.length === 0) return true;
+  return (
+    groups.includes("default") ||
+    groups.includes("core") ||
+    groups.includes("svip") ||
+    groups.includes("probation")
+  );
+}
+
+export function isDecommissionedModel(modelId: string, pricing?: ApiPricingModel[] | null): boolean {
+  if (!DECOMMISSIONED_MODEL_IDS.has(modelId)) return false;
+  if (Array.isArray(pricing) && pricing.some(m => m.model_name === modelId && isPublicAgentRouterGroups(m.enable_groups))) {
+    return false;
+  }
+  return true;
+}
+
 export function formatModelGroups(groups?: string[]): string {
   if (!Array.isArray(groups) || groups.length === 0) return "default";
   if (groups.includes("default")) return "default+";
-  const filtered = groups.filter(g => g !== "test");
-  return (filtered.length > 0 ? filtered : groups).join(", ");
+  const order = ["core", "svip"];
+  const filtered = groups.filter(g => g !== "test" && g !== "core1" && g !== "neon");
+  const list = filtered.length > 0 ? filtered : groups;
+  const sorted = [...list].sort((a, b) => {
+    const ia = order.indexOf(a);
+    const ib = order.indexOf(b);
+    if (ia !== -1 && ib !== -1) return ia - ib;
+    if (ia !== -1) return -1;
+    if (ib !== -1) return 1;
+    return a.localeCompare(b);
+  });
+  return sorted.join(", ");
 }
 
 export function getFallbackModelId(
@@ -976,24 +1012,25 @@ export function getFallbackModelId(
   const candidates: string[] = [];
   const customFallback = config?.fallbackModel?.trim();
   const preferred: string[] = [];
-  if (customFallback && !DECOMMISSIONED_MODEL_IDS.has(customFallback)) {
+  if (customFallback && !isDecommissionedModel(customFallback, pricing)) {
     preferred.push(customFallback);
     if (customFallback !== currentModelId && !excludeModels?.has(customFallback)) {
       return customFallback;
     }
   }
-  for (const id of ["gpt-6.2-sol", "deepseek-v4.1-flash"]) {
+  for (const id of ["gpt-6.2-sol", "gpt-6.2-astra"]) {
     if (!preferred.includes(id)) preferred.push(id);
   }
 
   if (pricing && pricing.length > 0) {
     const byName = new Map(pricing.map(m => [m.model_name, m]));
     for (const p of preferred) {
-      if (byName.has(p)) candidates.push(p);
+      const entry = byName.get(p);
+      if (entry && isPublicAgentRouterGroups(entry.enable_groups)) candidates.push(p);
     }
     for (const m of pricing) {
       const id = m.model_name;
-      if (candidates.includes(id) || DECOMMISSIONED_MODEL_IDS.has(id)) continue;
+      if (candidates.includes(id) || isDecommissionedModel(id, pricing)) continue;
       const isAnthropicOnly =
         id.toLowerCase().startsWith("claude") ||
         (m.supported_endpoint_types?.includes("anthropic") && !m.supported_endpoint_types?.includes("openai"));
@@ -1002,10 +1039,10 @@ export function getFallbackModelId(
         candidates.push(id);
       }
     }
-    if (candidates.length === 0) {
+    if (!candidates.some(id => id !== currentModelId)) {
       for (const m of pricing) {
         const id = m.model_name;
-        if (candidates.includes(id) || DECOMMISSIONED_MODEL_IDS.has(id)) continue;
+        if (candidates.includes(id) || isDecommissionedModel(id, pricing) || !isPublicAgentRouterGroups(m.enable_groups)) continue;
         const isAnthropicOnly =
           id.toLowerCase().startsWith("claude") ||
           (m.supported_endpoint_types?.includes("anthropic") && !m.supported_endpoint_types?.includes("openai"));
@@ -1038,6 +1075,7 @@ export function buildModelsFromPricing(
     const isAnthropic = spec.providerType === "anthropic";
     const baseUrl = isGemini ? `${origin}/v1beta` : isAnthropic ? origin : `${origin}/v1`;
     const api = spec.api ?? (isGemini ? "google-generative-ai" : isAnthropic ? "anthropic-messages" : "openai-completions");
+    const isResponses = api === "openai-responses";
     const modelObj: any = {
       id: spec.id,
       name: spec.name,
@@ -1051,13 +1089,18 @@ export function buildModelsFromPricing(
       ...(groups ? { groups } : {}),
     };
     if (spec.compat) {
-      modelObj.compat = spec.compat;
+      modelObj.compat = isResponses && spec.compat.supportsStrictMode === undefined
+        ? { ...spec.compat, supportsStrictMode: true }
+        : { ...spec.compat };
     } else if (!isGemini) {
       modelObj.compat = isAnthropic ? {
         forceAdaptiveThinking: true,
         allowEmptySignature: true,
         sendSessionAffinityHeaders: true,
         supportsEagerToolInputStreaming: false,
+      } : isResponses ? {
+        sendSessionAffinityHeaders: false,
+        supportsStrictMode: true,
       } : { sendSessionAffinityHeaders: false };
     }
     if (spec.thinkingLevelMap) modelObj.thinkingLevelMap = { ...spec.thinkingLevelMap };
@@ -1068,13 +1111,14 @@ export function buildModelsFromPricing(
   if (apiPricing === null) {
     // Without a live or cached catalog, fall back to the active built-in specs.
     for (const spec of Object.values(KNOWN_MODEL_SPECS)) {
-      if (!DECOMMISSIONED_MODEL_IDS.has(spec.id)) models.push(buildSpecModel(spec));
+      if (!DECOMMISSIONED_MODEL_IDS.has(spec.id) && spec.registerOffline !== false) models.push(buildSpecModel(spec));
     }
     return { models, newModels };
   }
 
   const processed = new Set<string>();
   for (const item of apiPricing) {
+    if (!isPublicAgentRouterGroups(item.enable_groups)) continue;
     const id = item.model_name;
     if (processed.has(id)) continue;
     processed.add(id);
@@ -1134,7 +1178,9 @@ export function buildModelsFromPricing(
         sendSessionAffinityHeaders: true,
       };
     } else if (!isGemini) {
-      modelObj.compat = { sendSessionAffinityHeaders: false };
+      modelObj.compat = isResponses
+        ? { sendSessionAffinityHeaders: false, supportsStrictMode: true }
+        : { sendSessionAffinityHeaders: false };
     }
     models.push(modelObj);
   }
@@ -1224,6 +1270,25 @@ export const OPENCODE_UA_PREFIX = "opencode/";
 export function getOpenCodeUserAgent(): string {
   // Keep the host OS details for gateway diagnostics.
   return `${OPENCODE_UA_PREFIX}agentrouter (${os.platform()} ${os.release()}; ${os.arch()})`;
+}
+
+export function applyAgentRouterUserAgentHeader(
+  headers?: Record<string, string | undefined>,
+): Record<string, string> {
+  const result: Record<string, string> = {};
+  let targetUa = getOpenCodeUserAgent();
+  if (headers && typeof headers === "object") {
+    for (const [key, value] of Object.entries(headers)) {
+      if (value === undefined) continue;
+      if (key.toLowerCase() === "user-agent") {
+        if (value.startsWith(OPENCODE_UA_PREFIX)) targetUa = value;
+        continue;
+      }
+      result[key] = value;
+    }
+  }
+  result["User-Agent"] = targetUa;
+  return result;
 }
 
 export function isAgentRouterUrl(urlStr?: string, baseURL = BASE_URL): boolean {
@@ -1337,6 +1402,8 @@ export function classifyFailure(status: number, text: string, attempt = 0): Fail
   if (status === 405 || (status === 400 && s.includes("blocked"))) return "challenge";
   if (/invalid_request_error|rejected the request as invalid/.test(s)) return null;
   if (status === 429 || /rate[_ ]limit|tokens per minute|token rate limit|tpm|rpm|too_many_requests|overloaded|experiencing high demand|exceeds the maximum usage size allowed during peak load/.test(s)) return "rate";
+  const isNoAvailableChannel503 = status === 503 && (text.includes("无可用渠道") || s.includes("no available channel") || s.includes("no_available_channel"));
+  if (isNoAvailableChannel503) return null;
   if (s.includes("failed before output") || [502, 503, 504].includes(status) || (status === 500 && s.includes("temporarily unavailable"))) return "service";
   return null;
 }
@@ -1518,12 +1585,16 @@ export function cleanJsonSchemaObject(schema: unknown): void {
   }
 }
 
-export function sanitizeOpenAiTools(tools: any[], preserveCacheAnnotations = false): void {
+export function sanitizeOpenAiTools(tools: any[], preserveCacheAnnotations = false, isResponsesApi = false): void {
   if (!Array.isArray(tools)) return;
   for (const tool of tools) {
     if (!isRecord(tool)) continue;
     const fn = (tool.function || tool) as Json;
     cleanJsonSchemaObject(fn.parameters ?? fn.input_schema);
+    // OpenAI Responses API defaults `strict` to true when omitted, forcing models to populate every optional parameter.
+    if (isResponsesApi && tool.type === "function" && tool.strict === undefined) {
+      tool.strict = false;
+    }
     // Cache annotations are siblings of schemas, not arbitrary properties inside them.
     if (!preserveCacheAnnotations) {
       delete tool.cache_control;
@@ -1545,6 +1616,9 @@ export function sanitizeResponsesInput(input: any[]): void {
     // `item_reference.id` is required by the Responses API; never strip it.
     if (item.type !== "item_reference") delete item.id;
     if (Array.isArray(item.content)) sanitizeResponsesInput(item.content);
+    if ((item.type === "additional_tools" || item.type === "tool_search_output") && Array.isArray(item.tools) && item.tools.length > 0) {
+      sanitizeOpenAiTools(item.tools, false, true);
+    }
   }
 }
 
@@ -1568,7 +1642,7 @@ export function beforeProviderRequest(source: Json, protocol: Protocol, state?: 
   if (protocol === "gemini") return payload;
   const isDeepSeek = String(payload.model ?? "").toLowerCase().includes("deepseek");
   if (isDeepSeek) delete payload.thinking;
-  if (!Array.isArray(payload.contents) && Array.isArray(payload.tools)) sanitizeOpenAiTools(payload.tools, protocol === "anthropic");
+  if (!Array.isArray(payload.contents) && Array.isArray(payload.tools)) sanitizeOpenAiTools(payload.tools, protocol === "anthropic", protocol === "responses");
   if (protocol === "responses") {
     sanitizeResponsesInput(payload.input);
     delete payload.previous_response_id;
@@ -1697,7 +1771,8 @@ export async function probeModelQuota(
     const invalidToken = response.status === 401 || /无效的令牌|invalid.*token/i.test(text);
     const quota = response.status === 402 || /quota|exhausted|budget pool/i.test(text);
     const permission = response.status === 403 || /无权访问模型|no permission|not allowed to access|model.*not.*enabled/i.test(text);
-    const channel = response.status === 503 || /无可用渠道|no available channel/i.test(text);
+    const noChannel = response.status === 503 && (text.includes("无可用渠道") || /no available channel|no_available_channel/i.test(text));
+    const channel = response.status === 503;
     const status = quota ? "QUOTA_EXHAUSTED" : permission ? "NOT_IN_TOKEN" : "ERROR";
     // Preserve upstream classifications but never expose arbitrary gateway text that may echo secrets.
     return {
@@ -1708,6 +1783,8 @@ export async function probeModelQuota(
         ? "Invalid API token (401)"
         : permission
         ? "Model not enabled for this token in AgentRouter dashboard"
+        : noChannel
+        ? "No available channel on gateway"
         : channel
         ? "Channel temporarily paused on gateway (503)"
         : undefined,
@@ -1769,7 +1846,7 @@ export async function manage(action: string, value?: string, options: Management
   if (action === "fallback") {
     const arg = value?.trim();
     if (!arg) {
-      return `Current fallback model: ${config.fallbackModel || "auto (gpt-6.2-sol -> deepseek-v4.1-flash)"}`;
+      return `Current fallback model: ${config.fallbackModel || "auto (gpt-6.2-sol -> gpt-6.2-astra)"}`;
     }
     const lower = arg.toLowerCase();
     if (lower === "auto" || lower === "reset" || lower === "off" || lower === "default") {
@@ -1779,7 +1856,7 @@ export async function manage(action: string, value?: string, options: Management
       return "Fallback model reset to automatic selection.";
     }
     const cleanModel = arg.replace(/^agentrouter(?:-[a-z]+)?\//i, "");
-    if (DECOMMISSIONED_MODEL_IDS.has(cleanModel)) {
+    if (isDecommissionedModel(cleanModel, await loadCachedPricing(dir))) {
       throw new Error(`Model ${cleanModel} is decommissioned and cannot be used as fallback.`);
     }
     await saveConfig({ ...config, fallbackModel: cleanModel }, file);
@@ -1933,7 +2010,12 @@ export default Plugin.define({
       const spec = models.find(m => m.id === event.model.modelID);
       const origin = normalizeAgentRouterOrigin(event.options.baseURL ?? settings.baseURL);
       const transport = installAgentRouterFetchHook({ ...settings, baseURL: origin, minIntervalMs: () => settings.minIntervalMs, stateDir: dir, pacer, fetch: event.options.fetch });
-      const baseOptions = { ...event.options, apiKey: normalizeApiKey(event.options.apiKey) || await getEffectiveApiKey(), fetch: ((input, init) => transport(input, init)) as typeof transport };
+      const baseOptions = {
+        ...event.options,
+        headers: applyAgentRouterUserAgentHeader(event.options.headers),
+        apiKey: normalizeApiKey(event.options.apiKey) || await getEffectiveApiKey(),
+        fetch: ((input, init) => transport(input, init)) as typeof transport,
+      };
       if (spec?.protocol === "gemini") event.sdk = createGoogleGenerativeAI({ ...baseOptions, baseURL: `${origin}/v1beta` });
       else if (spec?.protocol === "responses") event.sdk = createOpenAI({ ...baseOptions, baseURL: `${origin}/v1` });
       else if (spec?.protocol === "anthropic") event.sdk = createAnthropic({ ...baseOptions, baseURL: `${origin}/v1` });

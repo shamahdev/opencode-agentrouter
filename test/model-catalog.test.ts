@@ -11,16 +11,23 @@ import plugin, {
   DEFAULT_AGENTROUTER_ORIGIN,
   MIRROR_AGENTROUTER_ORIGIN,
   PROVIDER_ID,
+  applyAgentRouterUserAgentHeader,
+  beforeProviderRequest,
   buildModelsFromPricing,
+  classifyFailure,
   extractModelFromUrl,
   formatModelGroups,
   getFallbackModelId,
   installAgentRouterFetchHook,
   isAgentRouterUrl,
+  isDecommissionedModel,
+  isPublicAgentRouterGroups,
   isSameWireApi,
   manage,
   normalizeAgentRouterOrigin,
   probeModelQuota,
+  sanitizeOpenAiTools,
+  sanitizeResponsesInput,
 } from "../index.js";
 
 function pricingModel(model_name: string, ...supported_endpoint_types: string[]) {
@@ -155,14 +162,20 @@ test("v3.0.0 helpers: active defaults, pricing units, mirror, fallback, and nati
     await rm(home, { recursive: true });
   });
 
-  // Active defaults without live/cached pricing
+  // Active defaults without live/cached pricing (deepseek-v4.1-flash has registerOffline: false)
   const defaults = buildModelsFromPricing(null, MIRROR_AGENTROUTER_ORIGIN);
   assert.deepEqual(
     defaults.models.map(m => m.id),
-    ["gpt-6.2-sol", "gpt-6.2-astra", "deepseek-v4.1-flash", "gemini-4-carbon", "gemini-4-neon"],
+    ["gpt-6.2-sol", "gpt-6.2-astra", "gemini-4-carbon", "gemini-4-neon"],
   );
-  assert.equal(defaults.models.find(m => m.id === "gpt-6.2-sol")?.cost.input, 12);
-  assert.equal(defaults.models.find(m => m.id === "gpt-6.2-sol")?.cost.output, 60);
+  assert.equal(defaults.models.find(m => m.id === "gpt-6.2-sol")?.cost.input, 4);
+  assert.equal(defaults.models.find(m => m.id === "gpt-6.2-sol")?.cost.output, 20);
+  assert.equal(defaults.models.find(m => m.id === "gpt-6.2-sol")?.compat?.supportsStrictMode, true);
+  assert.equal(defaults.models.find(m => m.id === "gpt-6.2-astra")?.cost.input, 8);
+  assert.equal(defaults.models.find(m => m.id === "gpt-6.2-astra")?.cost.output, 40);
+  assert.equal(defaults.models.find(m => m.id === "gpt-6.2-astra")?.contextWindow, 1050000);
+  assert.equal(defaults.models.find(m => m.id === "gpt-6.2-astra")?.maxTokens, 128000);
+  assert.equal(defaults.models.find(m => m.id === "gpt-6.2-astra")?.compat?.supportsStrictMode, true);
   assert.equal(defaults.models.find(m => m.id === "gemini-4-neon")?.baseUrl, `${MIRROR_AGENTROUTER_ORIGIN}/v1beta`);
   assert.equal(defaults.models.find(m => m.id === "gemini-4-neon")?.api, "google-generative-ai");
 
@@ -173,10 +186,73 @@ test("v3.0.0 helpers: active defaults, pricing units, mirror, fallback, and nati
   assert.equal(isSameWireApi("https://agentrouter.org/v1/responses", "gpt-6.2-sol"), true);
   assert.equal(isSameWireApi("https://agentrouter.org/v1/responses", "deepseek-v4.1-flash"), false);
   assert.equal(isSameWireApi("https://agentrouter.org/v1beta/models/gemini-4-neon:generateContent", "gpt-6.2-sol"), false);
+  assert.equal(isPublicAgentRouterGroups(undefined), true);
+  assert.equal(isPublicAgentRouterGroups(["default", "test"]), true);
+  assert.equal(isPublicAgentRouterGroups(["core"]), true);
+  assert.equal(isPublicAgentRouterGroups(["test", "internal"]), false);
   assert.equal(formatModelGroups(["default", "core"]), "default+");
-  assert.equal(formatModelGroups(["core", "svip", "test"]), "core, svip");
-  assert.equal(getFallbackModelId("gpt-6.2-sol", null), "deepseek-v4.1-flash");
-  assert.equal(getFallbackModelId("deepseek-v4.1-flash", null, undefined, { fallbackModel: "gemini-4-neon" }), "gemini-4-neon");
+  assert.equal(formatModelGroups(["svip", "core", "test", "core1", "neon"]), "core, svip");
+  assert.equal(getFallbackModelId("gpt-6.2-sol", null), "gpt-6.2-astra");
+  assert.equal(getFallbackModelId("gpt-6.2-astra", null, undefined, { fallbackModel: "gemini-4-neon" }), "gemini-4-neon");
+
+  // Public group filtering and core/svip fallback when current model is the only default-group entry
+  const filteredCatalog = buildModelsFromPricing([
+    { ...pricingModel("gpt-6.2-sol", "openai-response"), enable_groups: ["default"] },
+    { ...pricingModel("gpt-6.2-astra", "openai-response"), enable_groups: ["core", "svip"] },
+    { ...pricingModel("deepseek-v4.1-flash", "openai"), enable_groups: ["default"] },
+    { ...pricingModel("internal-test-model", "openai"), enable_groups: ["test"] },
+  ]);
+  assert.deepEqual(
+    filteredCatalog.models.map(m => m.id),
+    ["gpt-6.2-sol", "gpt-6.2-astra", "deepseek-v4.1-flash"],
+  );
+  assert.equal(
+    getFallbackModelId("gpt-6.2-sol", [
+      { ...pricingModel("gpt-6.2-sol", "openai-response"), enable_groups: ["default"] },
+      { ...pricingModel("gpt-6.2-astra", "openai-response"), enable_groups: ["core"] },
+      { ...pricingModel("internal-test-model", "openai"), enable_groups: ["test"] },
+    ]),
+    "gpt-6.2-astra",
+  );
+  assert.equal(isDecommissionedModel("gpt-6.1-sol", null), true);
+  assert.equal(
+    isDecommissionedModel("gpt-6.1-sol", [{ ...pricingModel("gpt-6.1-sol", "openai-response"), enable_groups: ["default"] }]),
+    false,
+  );
+
+  // OpenAI Responses API strict: false default on top-level and incremental tools
+  const responsesTools: any[] = [
+    { type: "function", name: "read", parameters: { type: "object", properties: {} } },
+    { type: "function", name: "strict_tool", strict: true, parameters: { type: "object", properties: {} } },
+  ];
+  sanitizeOpenAiTools(responsesTools, false, true);
+  assert.equal(responsesTools[0].strict, false);
+  assert.equal(responsesTools[1].strict, true);
+  const responsesInput: any[] = [
+    { type: "additional_tools", tools: [{ type: "function", name: "late_tool", parameters: { type: "object" } }] },
+    { type: "tool_search_output", tools: [{ type: "function", name: "found_tool", parameters: { type: "object" } }] },
+  ];
+  sanitizeResponsesInput(responsesInput);
+  assert.equal(responsesInput[0].tools[0].strict, false);
+  assert.equal(responsesInput[1].tools[0].strict, false);
+  const transformed = beforeProviderRequest(
+    { model: "gpt-6.2-sol", input: [{ role: "user", content: "hi" }], tools: [{ type: "function", name: "bash", parameters: { type: "object" } }] },
+    "responses",
+  );
+  assert.equal(transformed.tools[0].strict, false);
+
+  // 503 no available channel fails fast; generic 503 still retries as service
+  assert.equal(classifyFailure(503, '{"error":{"message":"当前分组 default 下对于模型 gpt-6.2-sol 无可用渠道"}}'), null);
+  assert.equal(classifyFailure(503, '{"error":{"message":"No available channel for model"}}'), null);
+  assert.equal(classifyFailure(503, "Service Unavailable"), "service");
+
+  // User-Agent normalization helper
+  const normalizedUa = applyAgentRouterUserAgentHeader({ "user-agent": "node-fetch", "x-custom": "1" });
+  assert.match(normalizedUa["User-Agent"], /^opencode\//);
+  assert.equal(normalizedUa["user-agent"], undefined);
+  assert.equal(normalizedUa["x-custom"], "1");
+  const preservedUa = applyAgentRouterUserAgentHeader({ "user-agent": "opencode/2.1.4" });
+  assert.equal(preservedUa["User-Agent"], "opencode/2.1.4");
 
   // Mirror & fallback management
   assert.match(await manage("mirror"), new RegExp(MIRROR_AGENTROUTER_ORIGIN.replace(/\./g, "\\.")));
@@ -205,4 +281,27 @@ test("v3.0.0 helpers: active defaults, pricing units, mirror, fallback, and nati
   assert.equal(seenUrls[0], `${DEFAULT_AGENTROUTER_ORIGIN}/v1beta/models/gemini-4-neon:generateContent`);
   assert.equal(seenHeaders[0]?.get("x-goog-api-key"), "sk-test-key");
   assert.equal(seenHeaders[0]?.get("x-agentrouter-probe"), null);
+
+  // Probe 503 distinction: no available channel vs generic 503
+  const noChannelProbe = await probeModelQuota(
+    "gpt-6.2-sol",
+    "sk-test-key",
+    false,
+    true,
+    DEFAULT_AGENTROUTER_ORIGIN,
+    async () => new Response('{"error":{"message":"无可用渠道"}}', { status: 503 }),
+  );
+  assert.equal(noChannelProbe.code, 503);
+  assert.equal(noChannelProbe.message, "No available channel on gateway");
+
+  const pausedProbe = await probeModelQuota(
+    "gpt-6.2-sol",
+    "sk-test-key",
+    false,
+    true,
+    DEFAULT_AGENTROUTER_ORIGIN,
+    async () => new Response("Service temporarily unavailable", { status: 503 }),
+  );
+  assert.equal(pausedProbe.code, 503);
+  assert.equal(pausedProbe.message, "Channel temporarily paused on gateway (503)");
 });
