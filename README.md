@@ -75,6 +75,8 @@ Pi paths are replaced by OpenCode/XDG paths:
 - Requests are paced by `minIntervalMs` and retried on gateway failures: rate limits, WAF blocks, cluster/decryption errors, transient token-cache 401s, and temporary 5xx errors. `503` responses with `no available channel` / `无可用渠道` fail fast instead of retrying.
 - AgentRouter rejects unrecognized clients. Outgoing requests send an `opencode/...` `User-Agent`; an `unauthorized client` 401 is reported, not retried.
 - A stream that fails mid-response without an error payload is patched with an `upstream_cluster_crash` error. For the known crash signatures, the plugin retries after 30 seconds, up to 3 attempts; after that OpenCode's own retry decision applies.
+- Chat Completions streams request usage (`stream_options.include_usage`); without it the gateway drops the final chunk that carries `finish_reason`.
+- A `200` stream that ends without any output is treated as a temporary gateway failure and retried.
 - Monthly spend is reported in USD; the gateway's quota units are converted at 500,000 units per dollar.
 
 In addition to upstream's `apiKey`, `minIntervalMs`, `baseURL` (or `baseUrl`), and `fallbackModel`, this adaptation accepts:
