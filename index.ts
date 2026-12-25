@@ -1422,17 +1422,21 @@ export function retryDelay(failure: Failure, attempt: number, headers: Headers, 
   if (failure === "auth") return Math.round(1500 * 1.5 ** attempt + random() * 500);
   return Math.min(30000, Math.round(Math.max(pacing, 2000) * 1.4 ** attempt + random() * 800));
 }
+// "failed before output" makes classifyFailure treat this as a retryable service failure.
+const EMPTY_STREAM_ERROR = "AgentRouter returned an empty stream (failed before output)";
 export async function inspectStreamInitialChunks(response: Response): Promise<{ response: Response; error?: string }> {
   if (!response.body) return { response };
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   const decoder = new TextDecoder();
   let pending = "";
+  // Stays true while the gateway has sent nothing but chat chunks without choices (e.g. zeroed usage).
+  let empty = true;
   const restore = () => ({ response: new Response(wrapStreamWithBuffer(reader, chunks), { status: response.status, statusText: response.statusText, headers: response.headers }) });
   try {
     while (true) {
       const next = await reader.read();
-      if (next.done) return restore();
+      if (next.done) return empty && /^(?:data:\s*\[DONE\])?$/.test(pending.trim()) ? { response, error: EMPTY_STREAM_ERROR } : restore();
       chunks.push(next.value); pending += decoder.decode(next.value, { stream: true });
       // Parse complete SSE frames; keyword matching model output would cause false retries.
       let match: RegExpExecArray | null;
@@ -1440,9 +1444,14 @@ export async function inspectStreamInitialChunks(response: Response): Promise<{ 
         const frame = pending.slice(0, match.index); pending = pending.slice(match.index + match[0].length);
         const data = frame.split(/\r?\n/).filter(l => l.startsWith("data:")).map(l => l.slice(5).trimStart()).join("\n");
         if (!data) continue;
-        if (data === "[DONE]") return restore();
+        if (data === "[DONE]") {
+          if (!empty) return restore();
+          await reader.cancel("Empty upstream stream").catch(() => {});
+          return { response, error: EMPTY_STREAM_ERROR };
+        }
         let value: Json;
-        try { value = JSON.parse(data); } catch { continue; }
+        try { value = JSON.parse(data); } catch { empty = false; continue; }
+        if (!Array.isArray(value.choices) || value.choices.length > 0) empty = false;
         const type = value.type ?? frame.match(/^event:\s*(.+)$/m)?.[1];
         if (value.error || type === "error" || type === "response.failed" || value.response?.status === "failed") {
           await reader.cancel("Upstream failure before generation");
@@ -2019,7 +2028,8 @@ export default Plugin.define({
       if (spec?.protocol === "gemini") event.sdk = createGoogleGenerativeAI({ ...baseOptions, baseURL: `${origin}/v1beta` });
       else if (spec?.protocol === "responses") event.sdk = createOpenAI({ ...baseOptions, baseURL: `${origin}/v1` });
       else if (spec?.protocol === "anthropic") event.sdk = createAnthropic({ ...baseOptions, baseURL: `${origin}/v1` });
-      else event.sdk = createOpenAICompatible({ ...baseOptions, baseURL: `${origin}/v1`, name: event.model.providerID });
+      // Without stream_options.include_usage the gateway drops the final chunk, which carries finish_reason.
+      else event.sdk = createOpenAICompatible({ ...baseOptions, baseURL: `${origin}/v1`, name: event.model.providerID, includeUsage: true });
     });
     await ctx.aisdk.hook("language", event => {
       if (!isOurs(event.model.providerID)) return;
