@@ -35,9 +35,9 @@ Use the checkout's absolute path in your OpenCode configuration:
 
 ### Authenticate
 
-Use `/connect` → **AgentRouter**. All models are registered under the unified `agentrouter` provider with per-model protocol routing (`/v1/responses`, `/v1/chat/completions`, `/v1/messages`, and native Gemini `/v1beta` via `@ai-sdk/google`). The upstream environment variables `AGENTROUTER_API_KEY`, `AGENT_ROUTER_API_KEY`, and `AGENTROUTER_BASE_URL` also work.
+Use `/connect` → **AgentRouter**. All models are registered under the unified `agentrouter` provider with per-model protocol routing (`/v1/responses`, `/v1/chat/completions`, `/v1/messages`, and native Gemini `/v1beta` via `@ai-sdk/google`). The upstream environment variables `AGENTROUTER_API_KEY`, `AGENT_ROUTER_API_KEY`, `AGENTROUTER_BASE_URL`, and `AGENTROUTER_GROUP` also work.
 
-Select a model in `/models`. The plugin fetches AgentRouter's `/api/pricing` catalog at startup (filtering out non-public/test-only gateway groups). If the gateway is unreachable, it uses the last cached catalog or built-in defaults (`gpt-6.2-sol`, `gpt-6.2-astra`, `gemini-4-carbon`, `gemini-4-neon`) if no cache exists. Run `/agentrouter_sync` to refresh the picker without restarting OpenCode. The catalog lists gateway models; your API key may have access to only some of them.
+Select a model in `/models`. The plugin fetches AgentRouter's `/api/pricing` catalog at startup and, when an API key is configured, narrows it to the models enabled for your account/token via `/v1/models` (falling back to public gateway groups when unauthenticated or when `/v1/models` is unavailable). You can also pin a specific gateway group (e.g. `default`, `core`, `core1`, `svip`, `neon`) or `all` with `/agentrouter_group`. If the gateway is unreachable, it uses the last cached catalog (and cached token models) or built-in defaults (`gpt-6.2-sol`, `gpt-6.2-astra`, `gemini-4-carbon`, `gemini-4-neon`) if no cache exists. Run `/agentrouter_sync` to refresh the picker without restarting OpenCode.
 
 ## Commands
 
@@ -49,6 +49,7 @@ Each OpenCode action has its own slash command:
 | `/agentrouter_pricing` | Show model pricing, account groups, and protocols; refresh the catalog and reload models. |
 | `/agentrouter_sync` | Refresh the model catalog and reload models. |
 | `/agentrouter_check` | Check model availability and monthly spend (or invalid token status). Makes real API requests and consumes tokens. |
+| `/agentrouter_group [group\|auto\|all]` | Show or set the account group filter (`auto` uses `/v1/models` for your API key, `all` shows all public groups, or pin a specific group like `default`, `core`, `core1`, `svip`, `neon`). |
 | `/agentrouter_mirror [default\|ps\|<url>]` | Toggle between `https://agentrouter.org` and `https://ps.air-outer.com`, or set a custom gateway URL and reload models. |
 | `/agentrouter_fallback [model\|auto]` | Show or set the preferred fallback model (or reset to `auto`). |
 | `/agentrouter_pacing` | Show the current minimum request interval. |
@@ -65,6 +66,7 @@ Pi paths are replaced by OpenCode/XDG paths:
 |---|---|
 | Plugin configuration | `~/.config/opencode/agentrouter.json` |
 | Pricing cache | `~/.local/state/opencode/agentrouter/.agentrouter-models-cache.json` |
+| Token model cache | `~/.local/state/opencode/agentrouter/.agentrouter-token-models-cache.json` |
 | Shared pacing timestamp | `~/.local/state/opencode/agentrouter/.agentrouter-pacing` |
 | Redacted retry diagnostics | `~/.local/state/opencode/agentrouter/.agentrouter-debug.log` |
 
@@ -80,6 +82,7 @@ Pi paths are replaced by OpenCode/XDG paths:
 In addition to upstream's `apiKey`, `minIntervalMs`, `baseURL` (or `baseUrl`), and `fallbackModel`, this adaptation accepts:
 
 - `baseURL`: gateway root without `/v1` or `/v1beta`; defaults to `https://agentrouter.org` (mirror: `https://ps.air-outer.com`).
+- `group`: optional account group filter (`auto`, `all`, or a gateway group name such as `default`, `core`, `core1`, `svip`, `neon`); can also be set via `AGENTROUTER_GROUP`.
 - `maxRetries`: transport retry count; defaults to upstream's ten retries. Set `0` to disable plugin retries. OpenCode may also apply its own retry policy.
 
 

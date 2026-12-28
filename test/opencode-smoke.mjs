@@ -150,7 +150,7 @@ async function checkOpenCode(baseURL) {
       return text ? JSON.parse(text).data : undefined;
     }
 
-    const commands = ["status", "pricing", "sync", "check", "mirror", "fallback", "pacing", "key"].map(name => `agentrouter_${name}`).sort();
+    const commands = ["status", "pricing", "sync", "check", "group", "mirror", "fallback", "pacing", "key"].map(name => `agentrouter_${name}`).sort();
     for (let attempt = 0; ; attempt++) {
       const registered = await api("/api/command");
       const actual = registered.map(command => command.name)
@@ -216,11 +216,13 @@ async function checkOpenCode(baseURL) {
     assert.match(await slash("pricing"), /live pricing[\s\S]*smoke-repriced/);
     assert.deepEqual(await models(), ["agentrouter/smoke-repriced"]);
 
+    assert.match(await slash("group", "core"), /Account group set to core/);
+    assert.match(await slash("group", "auto"), /Account group reset to auto/);
     assert.match(await slash("fallback", "deepseek-v4.1-flash"), /Fallback model set to deepseek-v4\.1-flash/);
     assert.match(await slash("fallback", "auto"), /Fallback model reset to automatic/);
     assert.match(await slash("mirror", "ps"), /https:\/\/ps\.air-outer\.com/);
     assert.match(await slash("mirror", baseURL), new RegExp(baseURL.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
-    console.log("OpenCode: all eight slash commands passed through the session API");
+    console.log("OpenCode: all nine slash commands passed through the session API");
   } finally {
     lines.close();
     server.kill();

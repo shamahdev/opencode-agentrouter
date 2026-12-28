@@ -16,18 +16,24 @@ import plugin, {
   buildModelsFromPricing,
   classifyFailure,
   extractModelFromUrl,
+  fetchTokenModels,
   formatModelGroups,
   getFallbackModelId,
   installAgentRouterFetchHook,
   isAgentRouterUrl,
   isDecommissionedModel,
+  isModelEnabledForFilter,
   isPublicAgentRouterGroups,
   isSameWireApi,
+  listPricingGroups,
+  loadCachedTokenModels,
   manage,
   normalizeAgentRouterOrigin,
   probeModelQuota,
+  resolveModelFilter,
   sanitizeOpenAiTools,
   sanitizeResponsesInput,
+  saveCachedTokenModels,
 } from "../index.js";
 
 function pricingModel(model_name: string, ...supported_endpoint_types: string[]) {
@@ -304,4 +310,148 @@ test("v3.0.0 helpers: active defaults, pricing units, mirror, fallback, and nati
   );
   assert.equal(pausedProbe.code, 503);
   assert.equal(pausedProbe.message, "Channel temporarily paused on gateway (503)");
+});
+
+test("account-group and token-scoped /v1/models filtering", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "agentrouter-group-"));
+  const { XDG_CONFIG_HOME, XDG_STATE_HOME, AGENTROUTER_GROUP, AGENTROUTER_API_KEY } = process.env;
+  process.env.XDG_CONFIG_HOME = process.env.XDG_STATE_HOME = home;
+  delete process.env.AGENTROUTER_GROUP;
+  delete process.env.AGENTROUTER_API_KEY;
+  t.after(async () => {
+    for (const [name, value] of Object.entries({ XDG_CONFIG_HOME, XDG_STATE_HOME, AGENTROUTER_GROUP, AGENTROUTER_API_KEY })) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    await rm(home, { recursive: true });
+  });
+
+  // Mirror current live AgentRouter /api/pricing catalog
+  const liveCatalog = [
+    { ...pricingModel("deepseek-v4.1-flash", "openai", "anthropic"), model_ratio: 4, completion_ratio: 4, enable_groups: ["default", "probation", "svip", "test", "core"] },
+    { ...pricingModel("gemini-4-carbon", "gemini", "openai"), model_ratio: 2, completion_ratio: 5, enable_groups: ["core", "core1", "neon", "svip", "test"] },
+    { ...pricingModel("gemini-4-neon", "gemini", "openai"), model_ratio: 2, completion_ratio: 5, enable_groups: ["test", "core", "core1", "neon", "svip"] },
+    { ...pricingModel("gpt-6.3-astra", "openai"), model_ratio: 1, completion_ratio: 1, enable_groups: ["core1", "svip", "test"] },
+    { ...pricingModel("gemini-4-neon1", "gemini", "openai"), model_ratio: 0.5, completion_ratio: 1, enable_groups: ["neon", "test"] },
+  ];
+
+  assert.deepEqual(listPricingGroups(liveCatalog), ["default", "probation", "core", "core1", "svip", "neon"]);
+  assert.equal(formatModelGroups(["neon", "test"]), "neon");
+
+  // Unfiltered (public groups): excludes neon-only gemini-4-neon1, includes gpt-6.3-astra via svip
+  const publicCatalog = buildModelsFromPricing(liveCatalog);
+  assert.deepEqual(
+    publicCatalog.models.map(m => m.id),
+    ["deepseek-v4.1-flash", "gemini-4-carbon", "gemini-4-neon", "gpt-6.3-astra"],
+  );
+  assert.equal(publicCatalog.models.find(m => m.id === "gpt-6.3-astra")?.name, "GPT 6.3 Astra");
+  assert.equal(publicCatalog.models.find(m => m.id === "gpt-6.3-astra")?.api, "openai-responses");
+
+  // Explicit accountGroup filtering
+  assert.deepEqual(
+    buildModelsFromPricing(liveCatalog, undefined, { accountGroup: "default" }).models.map(m => m.id),
+    ["deepseek-v4.1-flash"],
+  );
+  assert.deepEqual(
+    buildModelsFromPricing(liveCatalog, undefined, { accountGroup: "core1" }).models.map(m => m.id),
+    ["gemini-4-carbon", "gemini-4-neon", "gpt-6.3-astra"],
+  );
+  const neonCatalog = buildModelsFromPricing(liveCatalog, undefined, { accountGroup: "neon" });
+  assert.deepEqual(
+    neonCatalog.models.map(m => m.id),
+    ["gemini-4-carbon", "gemini-4-neon", "gemini-4-neon1"],
+  );
+  assert.equal(neonCatalog.models.find(m => m.id === "gemini-4-neon1")?.name, "Gemini 4 Neon1");
+  assert.equal(neonCatalog.models.find(m => m.id === "gemini-4-neon1")?.thinkingLevelMap?.xhigh, "xhigh");
+
+  // Token-scoped /v1/models filtering includes models returned for that token (even neon-only)
+  const tokenCatalog = buildModelsFromPricing(liveCatalog, undefined, { allowedModelIds: ["gemini-4-neon1", "gemini-4-neon"] });
+  assert.deepEqual(tokenCatalog.models.map(m => m.id), ["gemini-4-neon", "gemini-4-neon1"]);
+  assert.equal(isModelEnabledForFilter(liveCatalog[4]!, { allowedModelIds: ["gemini-4-neon1"] }), true);
+  assert.equal(isModelEnabledForFilter(liveCatalog[0]!, { allowedModelIds: ["gemini-4-neon1"] }), false);
+
+  // Fallback respects accountGroup and allowedModelIds
+  assert.equal(getFallbackModelId("gemini-4-neon", liveCatalog, undefined, { group: "neon" }), "gemini-4-carbon");
+  assert.equal(getFallbackModelId("deepseek-v4.1-flash", liveCatalog, undefined, { group: "default" }), null);
+  assert.equal(
+    getFallbackModelId("gemini-4-carbon", liveCatalog, undefined, undefined, { allowedModelIds: ["gemini-4-carbon", "gpt-6.3-astra"] }),
+    "gpt-6.3-astra",
+  );
+
+  // fetchTokenModels + key-hashed cache
+  const fetched = await fetchTokenModels("sk-neon-user", DEFAULT_AGENTROUTER_ORIGIN, async (url, init) => {
+    assert.equal(String(url), `${DEFAULT_AGENTROUTER_ORIGIN}/v1/models`);
+    assert.equal(new Headers(init?.headers).get("authorization"), "Bearer sk-neon-user");
+    return Response.json({ object: "list", data: [{ id: "gemini-4-neon" }, { id: "gemini-4-neon1" }] });
+  });
+  assert.deepEqual(fetched, ["gemini-4-neon", "gemini-4-neon1"]);
+  await saveCachedTokenModels("sk-neon-user", fetched!, home);
+  assert.deepEqual(await loadCachedTokenModels("sk-neon-user", home), ["gemini-4-neon", "gemini-4-neon1"]);
+  assert.equal(await loadCachedTokenModels("sk-other-user", home), null);
+
+  // resolveModelFilter prefers live /v1/models, falls back to cache when offline
+  const offlineFilter = await resolveModelFilter(
+    { baseURL: DEFAULT_AGENTROUTER_ORIGIN },
+    "sk-neon-user",
+    home,
+    async () => new Response(null, { status: 503 }),
+    true,
+  );
+  assert.equal(offlineFilter.source, "token-cache");
+  assert.deepEqual(offlineFilter.filter?.allowedModelIds, ["gemini-4-neon", "gemini-4-neon1"]);
+
+  // manage("sync" / "pricing" / "group") end-to-end with /v1/models
+  let reloadedIds: string[] = [];
+  const mockFetch = async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith("/api/pricing")) return Response.json({ success: true, data: liveCatalog });
+    if (url.endsWith("/v1/models")) return Response.json({ object: "list", data: [{ id: "deepseek-v4.1-flash" }] });
+    return new Response(null, { status: 404 });
+  };
+  const syncReport = await manage("sync", undefined, {
+    stateDirectory: home,
+    getKey: async () => "sk-default-user",
+    fetch: mockFetch,
+    reloadModels: async specs => { reloadedIds = specs.map(s => s.id); },
+  });
+  assert.match(syncReport, /agentrouter\/deepseek-v4\.1-flash/);
+  assert.deepEqual(reloadedIds, ["deepseek-v4.1-flash"]);
+
+  const pricingReport = await manage("pricing", undefined, {
+    stateDirectory: home,
+    getKey: async () => "sk-default-user",
+    fetch: mockFetch,
+  });
+  assert.match(pricingReport, /\[account token\]/);
+  assert.match(pricingReport, /deepseek-v4\.1-flash/);
+  assert.doesNotMatch(pricingReport, /gpt-6\.3-astra/);
+
+  const groupNeonReport = await manage("group", "neon", {
+    stateDirectory: home,
+    getKey: async () => "sk-default-user",
+    fetch: mockFetch,
+    reloadModels: async specs => { reloadedIds = specs.map(s => s.id); },
+  });
+  assert.match(groupNeonReport, /Account group set to neon/);
+  assert.deepEqual(reloadedIds, ["gemini-4-carbon", "gemini-4-neon", "gemini-4-neon1"]);
+
+  const groupAllReport = await manage("group", "all", {
+    stateDirectory: home,
+    getKey: async () => "sk-default-user",
+    fetch: mockFetch,
+    reloadModels: async specs => { reloadedIds = specs.map(s => s.id); },
+  });
+  assert.match(groupAllReport, /Account group set to all/);
+  assert.deepEqual(reloadedIds, ["deepseek-v4.1-flash", "gemini-4-carbon", "gemini-4-neon", "gpt-6.3-astra"]);
+
+  const groupAutoReport = await manage("group", "auto", {
+    stateDirectory: home,
+    getKey: async () => "sk-default-user",
+    fetch: mockFetch,
+    reloadModels: async specs => { reloadedIds = specs.map(s => s.id); },
+  });
+  assert.match(groupAutoReport, /Account group reset to auto/);
+  assert.deepEqual(reloadedIds, ["deepseek-v4.1-flash"]);
+
+  await assert.rejects(manage("group", "bad group!"), /Invalid group name/);
 });

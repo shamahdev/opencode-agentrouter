@@ -70,6 +70,9 @@ function knownModel(
 
 // Keep specs for retired models so they retain their names and settings if the gateway lists them again.
 export const KNOWN_MODEL_SPECS: Record<string, ModelSpec> = Object.fromEntries([
+  knownModel("gpt-6.3-astra", "GPT 6.3 Astra", "responses", 1050000, 128000, 2, 2, 0, {
+    registerOffline: false,
+  }),
   knownModel("gpt-6.2-sol", "GPT 6.2 Sol", "responses", 1050000, 128000, 4, 20),
   knownModel("gpt-6.2-astra", "GPT 6.2 Astra", "responses", 1050000, 128000, 8, 40),
   knownModel("deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "chat", 1048576, 65536, 8, 32, 0, {
@@ -80,6 +83,10 @@ export const KNOWN_MODEL_SPECS: Record<string, ModelSpec> = Object.fromEntries([
     thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: null, max: null },
   }),
   knownModel("gemini-4-neon", "Gemini 4 Neon", "gemini", 1048576, 65536, 4, 20, 0, {
+    thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: null },
+  }),
+  knownModel("gemini-4-neon1", "Gemini 4 Neon1", "gemini", 1048576, 65536, 1, 1, 0, {
+    registerOffline: false,
     thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: null },
   }),
   knownModel("gpt-6-astra", "GPT 6 Astra", "responses", 1048576, 131072, 8, 40),
@@ -968,6 +975,22 @@ export function isSameWireApi(urlStr: string, targetModelId: string): boolean {
   return false;
 }
 
+export interface ModelFilterOptions {
+  accountGroup?: string;
+  allowedModelIds?: Iterable<string> | null;
+}
+
+export function normalizeAccountGroup(group?: string): string | undefined {
+  const cleaned = group?.trim().toLowerCase();
+  return cleaned || undefined;
+}
+
+export function matchesAccountGroup(groups: string[] | undefined, accountGroup: string): boolean {
+  if (!Array.isArray(groups) || groups.length === 0) return true;
+  const target = accountGroup.trim().toLowerCase();
+  return groups.some(g => g.trim().toLowerCase() === target);
+}
+
 export function isPublicAgentRouterGroups(groups?: string[]): boolean {
   if (!Array.isArray(groups) || groups.length === 0) return true;
   return (
@@ -978,9 +1001,41 @@ export function isPublicAgentRouterGroups(groups?: string[]): boolean {
   );
 }
 
-export function isDecommissionedModel(modelId: string, pricing?: ApiPricingModel[] | null): boolean {
+export function isModelEnabledForFilter(item: ApiPricingModel, filter?: ModelFilterOptions): boolean {
+  const group = normalizeAccountGroup(filter?.accountGroup);
+  if (group && group !== "auto" && group !== "all") {
+    return matchesAccountGroup(item.enable_groups, group);
+  }
+  if (group !== "all" && filter?.allowedModelIds != null) {
+    const allowed = filter.allowedModelIds instanceof Set ? filter.allowedModelIds : new Set(filter.allowedModelIds);
+    return allowed.has(item.model_name);
+  }
+  return isPublicAgentRouterGroups(item.enable_groups);
+}
+
+export function listPricingGroups(pricing?: ApiPricingModel[] | null): string[] {
+  if (!Array.isArray(pricing)) return [];
+  const groups = new Set<string>();
+  for (const item of pricing) {
+    for (const g of item.enable_groups ?? []) {
+      const trimmed = g.trim();
+      if (trimmed && trimmed !== "test") groups.add(trimmed);
+    }
+  }
+  const order = ["default", "probation", "core", "core1", "svip", "neon"];
+  return [...groups].sort((a, b) => {
+    const ia = order.indexOf(a);
+    const ib = order.indexOf(b);
+    if (ia !== -1 && ib !== -1) return ia - ib;
+    if (ia !== -1) return -1;
+    if (ib !== -1) return 1;
+    return a.localeCompare(b);
+  });
+}
+
+export function isDecommissionedModel(modelId: string, pricing?: ApiPricingModel[] | null, filter?: ModelFilterOptions): boolean {
   if (!DECOMMISSIONED_MODEL_IDS.has(modelId)) return false;
-  if (Array.isArray(pricing) && pricing.some(m => m.model_name === modelId && isPublicAgentRouterGroups(m.enable_groups))) {
+  if (Array.isArray(pricing) && pricing.some(m => m.model_name === modelId && isModelEnabledForFilter(m, filter))) {
     return false;
   }
   return true;
@@ -991,8 +1046,9 @@ export function formatModelGroups(groups?: string[]): string {
   if (groups.includes("default")) return "default+";
   const order = ["core", "svip"];
   const filtered = groups.filter(g => g !== "test" && g !== "core1" && g !== "neon");
-  const list = filtered.length > 0 ? filtered : groups;
-  const sorted = [...list].sort((a, b) => {
+  const list = filtered.length > 0 ? filtered : groups.filter(g => g !== "test");
+  const effective = list.length > 0 ? list : groups;
+  const sorted = [...effective].sort((a, b) => {
     const ia = order.indexOf(a);
     const ib = order.indexOf(b);
     if (ia !== -1 && ib !== -1) return ia - ib;
@@ -1008,14 +1064,19 @@ export function getFallbackModelId(
   pricing?: ApiPricingModel[] | null,
   excludeModels?: Set<string>,
   config?: AgentRouterConfig,
+  filter?: ModelFilterOptions,
 ): string | null {
+  const effectiveFilter: ModelFilterOptions | undefined = filter ?? (config?.group ? { accountGroup: config.group } : undefined);
   const candidates: string[] = [];
   const customFallback = config?.fallbackModel?.trim();
   const preferred: string[] = [];
-  if (customFallback && !isDecommissionedModel(customFallback, pricing)) {
+  if (customFallback && !isDecommissionedModel(customFallback, pricing, effectiveFilter)) {
     preferred.push(customFallback);
     if (customFallback !== currentModelId && !excludeModels?.has(customFallback)) {
-      return customFallback;
+      const customEntry = pricing?.find(m => m.model_name === customFallback);
+      if (!customEntry || isModelEnabledForFilter(customEntry, effectiveFilter)) {
+        return customFallback;
+      }
     }
   }
   for (const id of ["gpt-6.2-sol", "gpt-6.2-astra"]) {
@@ -1026,11 +1087,11 @@ export function getFallbackModelId(
     const byName = new Map(pricing.map(m => [m.model_name, m]));
     for (const p of preferred) {
       const entry = byName.get(p);
-      if (entry && isPublicAgentRouterGroups(entry.enable_groups)) candidates.push(p);
+      if (entry && isModelEnabledForFilter(entry, effectiveFilter)) candidates.push(p);
     }
     for (const m of pricing) {
       const id = m.model_name;
-      if (candidates.includes(id) || isDecommissionedModel(id, pricing)) continue;
+      if (candidates.includes(id) || isDecommissionedModel(id, pricing, effectiveFilter) || !isModelEnabledForFilter(m, effectiveFilter)) continue;
       const isAnthropicOnly =
         id.toLowerCase().startsWith("claude") ||
         (m.supported_endpoint_types?.includes("anthropic") && !m.supported_endpoint_types?.includes("openai"));
@@ -1042,7 +1103,7 @@ export function getFallbackModelId(
     if (!candidates.some(id => id !== currentModelId)) {
       for (const m of pricing) {
         const id = m.model_name;
-        if (candidates.includes(id) || isDecommissionedModel(id, pricing) || !isPublicAgentRouterGroups(m.enable_groups)) continue;
+        if (candidates.includes(id) || isDecommissionedModel(id, pricing, effectiveFilter) || !isModelEnabledForFilter(m, effectiveFilter)) continue;
         const isAnthropicOnly =
           id.toLowerCase().startsWith("claude") ||
           (m.supported_endpoint_types?.includes("anthropic") && !m.supported_endpoint_types?.includes("openai"));
@@ -1062,6 +1123,7 @@ export function getFallbackModelId(
 export function buildModelsFromPricing(
   apiPricing: ApiPricingModel[] | null,
   originOverride?: string,
+  filter?: ModelFilterOptions,
 ): {
   models: any[];
   newModels: string[];
@@ -1110,15 +1172,23 @@ export function buildModelsFromPricing(
 
   if (apiPricing === null) {
     // Without a live or cached catalog, fall back to the active built-in specs.
+    const group = normalizeAccountGroup(filter?.accountGroup);
+    const allowed = group !== "all" && filter?.allowedModelIds != null
+      ? (filter.allowedModelIds instanceof Set ? filter.allowedModelIds : new Set(filter.allowedModelIds))
+      : null;
     for (const spec of Object.values(KNOWN_MODEL_SPECS)) {
-      if (!DECOMMISSIONED_MODEL_IDS.has(spec.id) && spec.registerOffline !== false) models.push(buildSpecModel(spec));
+      if (allowed) {
+        if (allowed.has(spec.id)) models.push(buildSpecModel(spec));
+      } else if (!DECOMMISSIONED_MODEL_IDS.has(spec.id) && spec.registerOffline !== false) {
+        models.push(buildSpecModel(spec));
+      }
     }
     return { models, newModels };
   }
 
   const processed = new Set<string>();
   for (const item of apiPricing) {
-    if (!isPublicAgentRouterGroups(item.enable_groups)) continue;
+    if (!isModelEnabledForFilter(item, filter)) continue;
     const id = item.model_name;
     if (processed.has(id)) continue;
     processed.add(id);
@@ -1195,6 +1265,7 @@ export interface AgentRouterConfig {
   minIntervalMs?: number;
   maxRetries?: number;
   fallbackModel?: string;
+  group?: string;
 }
 export function configDir(env: NodeJS.ProcessEnv = process.env): string {
   return join(env.XDG_CONFIG_HOME || join(os.homedir(), ".config"), "opencode");
@@ -1223,6 +1294,7 @@ export function validateConfig(value: unknown): AgentRouterConfig {
   if (c.minIntervalMs !== undefined && (!Number.isFinite(c.minIntervalMs) || c.minIntervalMs < 0)) throw new Error("minIntervalMs must be a non-negative finite number");
   if (c.maxRetries !== undefined && (!Number.isSafeInteger(c.maxRetries) || c.maxRetries < 0)) throw new Error("maxRetries must be a non-negative integer");
   if (c.fallbackModel !== undefined && typeof c.fallbackModel !== "string") throw new Error("fallbackModel must be a string");
+  if (c.group !== undefined && typeof c.group !== "string") throw new Error("group must be a string");
   const rawBase = c.baseURL ?? c.baseUrl;
   if (rawBase !== undefined) {
     const url = new URL(rawBase);
@@ -1235,11 +1307,13 @@ export async function loadConfig(file = join(configDir(), "agentrouter.json")): 
 }
 export function effectiveConfig(c: AgentRouterConfig, env: NodeJS.ProcessEnv = process.env) {
   const rawBase = env.AGENTROUTER_BASE_URL || c.baseURL || c.baseUrl || DEFAULT_AGENTROUTER_ORIGIN;
+  const group = normalizeAccountGroup(env.AGENTROUTER_GROUP || c.group);
   return {
     ...c,
     baseURL: normalizeAgentRouterOrigin(rawBase),
     minIntervalMs: c.minIntervalMs ?? DEFAULT_PACING_MS,
     maxRetries: c.maxRetries ?? DEFAULT_MAX_RETRIES,
+    ...(group ? { group } : {}),
   };
 }
 export function environmentKey(env: NodeJS.ProcessEnv = process.env): string {
@@ -1259,6 +1333,38 @@ export async function loadCachedPricing(dir = stateDir()): Promise<ApiPricingMod
 }
 export async function saveCachedPricing(pricing: ApiPricingModel[], dir = stateDir()): Promise<void> {
   await writeJson(join(dir, ".agentrouter-models-cache.json"), pricing);
+}
+function tokenKeyHash(apiKey: string): string {
+  return createHash("sha256").update(apiKey).digest("hex").slice(0, 16);
+}
+export function parseTokenModels(value: unknown): string[] | null {
+  const list = Array.isArray(value)
+    ? value
+    : isRecord(value) && Array.isArray(value.data)
+    ? value.data
+    : null;
+  if (!list) return null;
+  const ids = new Set<string>();
+  for (const entry of list) {
+    const id = typeof entry === "string" ? entry.trim() : isRecord(entry) && typeof entry.id === "string" ? entry.id.trim() : "";
+    if (id) ids.add(id);
+  }
+  return ids.size > 0 || list.length === 0 ? [...ids] : null;
+}
+export async function loadCachedTokenModels(apiKey: string, dir = stateDir()): Promise<string[] | null> {
+  if (!apiKey) return null;
+  try {
+    const raw = await readJson(join(dir, ".agentrouter-token-models-cache.json"));
+    if (!isRecord(raw) || raw.keyHash !== tokenKeyHash(apiKey)) return null;
+    return parseTokenModels(raw.models);
+  } catch { return null; }
+}
+export async function saveCachedTokenModels(apiKey: string, models: string[], dir = stateDir()): Promise<void> {
+  if (!apiKey) return;
+  await writeJson(join(dir, ".agentrouter-token-models-cache.json"), {
+    keyHash: tokenKeyHash(apiKey),
+    models,
+  });
 }
 export async function saveConfig(config: AgentRouterConfig, file = join(configDir(), "agentrouter.json")): Promise<void> {
   await writeJson(file, validateConfig(config));
@@ -1330,8 +1436,12 @@ export interface OpenCodeModelSpec {
   thinkingLevelMap?: Record<string, string | null>;
   cost: { input: number; output: number; cache_read?: number; cache_write?: number };
 }
-export function toOpenCodeModelSpecs(pricing: ApiPricingModel[] | null, originOverride?: string): OpenCodeModelSpec[] {
-  const { models } = buildModelsFromPricing(pricing, originOverride);
+export function toOpenCodeModelSpecs(
+  pricing: ApiPricingModel[] | null,
+  originOverride?: string,
+  filter?: ModelFilterOptions,
+): OpenCodeModelSpec[] {
+  const { models } = buildModelsFromPricing(pricing, originOverride, filter);
   return models.map(model => ({
     id: model.id,
     name: model.name,
@@ -1699,6 +1809,47 @@ export async function fetchLivePricing(baseURL = BASE_URL, fetcher: Fetch = fetc
     return data.success === false ? null : parsePricing(data.data);
   } catch { return null; }
 }
+export async function fetchTokenModels(apiKey: string, baseURL = BASE_URL, fetcher: Fetch = fetch): Promise<string[] | null> {
+  if (!apiKey) return null;
+  const origin = normalizeAgentRouterOrigin(baseURL);
+  try {
+    const response = await fetcher(`${origin}/v1/models`, {
+      headers: { Authorization: `Bearer ${apiKey}`, "User-Agent": getOpenCodeUserAgent(), "x-agentrouter-probe": "1" },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) return null;
+    return parseTokenModels(await response.json());
+  } catch { return null; }
+}
+export async function resolveModelFilter(
+  settings: { baseURL: string; group?: string },
+  apiKey: string,
+  dir: string,
+  fetcher: Fetch = fetch,
+  liveFetch = true,
+): Promise<{ filter?: ModelFilterOptions; source: "group" | "token" | "token-cache" | "public" }> {
+  const group = normalizeAccountGroup(settings.group);
+  if (group && group !== "auto" && group !== "all") {
+    return { filter: { accountGroup: group }, source: "group" };
+  }
+  if (group === "all") {
+    return { filter: { accountGroup: "all" }, source: "public" };
+  }
+  if (apiKey) {
+    if (liveFetch) {
+      const liveIds = await fetchTokenModels(apiKey, settings.baseURL, fetcher);
+      if (liveIds !== null) {
+        await saveCachedTokenModels(apiKey, liveIds, dir).catch(() => {});
+        return { filter: { allowedModelIds: liveIds }, source: "token" };
+      }
+    }
+    const cachedIds = await loadCachedTokenModels(apiKey, dir);
+    if (cachedIds !== null) {
+      return { filter: { allowedModelIds: cachedIds }, source: "token-cache" };
+    }
+  }
+  return { filter: undefined, source: "public" };
+}
 export async function fetchTokenUsage(apiKey: string, baseURL = BASE_URL, fetcher: Fetch = fetch, date = new Date()): Promise<number | null> {
   if (!apiKey) return null;
   const origin = normalizeAgentRouterOrigin(baseURL);
@@ -1814,7 +1965,46 @@ export async function manage(action: string, value?: string, options: Management
     const clean = normalizeApiKey(value);
     if (clean.length < 5) throw new Error("Provide a nonempty API key; prefer /connect → AgentRouter or AGENTROUTER_API_KEY");
     await saveConfig({ ...config, apiKey: clean }, file);
+    if (options.reloadModels) {
+      const pricing = await loadCachedPricing(dir);
+      const { filter } = await resolveModelFilter(settings, clean, dir, raw, true);
+      await options.reloadModels(toOpenCodeModelSpecs(pricing, settings.baseURL, filter));
+    }
     return "API key saved with owner-only permissions. Restart OpenCode to reload provider credentials.";
+  }
+  if (action === "group") {
+    const arg = value?.trim();
+    const cachedPricing = await loadCachedPricing(dir);
+    if (!arg) {
+      const available = listPricingGroups(cachedPricing);
+      const availLine = available.length > 0 ? `\nAvailable catalog groups: ${available.join(", ")}` : "";
+      return `Current account group: ${settings.group || "auto (token /v1/models, fallback public)"}${availLine}`;
+    }
+    const lower = arg.toLowerCase();
+    const envGroupOverride = Boolean(process.env.AGENTROUTER_GROUP);
+    const nextConfig: AgentRouterConfig = { ...config };
+    let message: string;
+    if (lower === "auto" || lower === "reset" || lower === "off") {
+      delete nextConfig.group;
+      if (envGroupOverride) delete process.env.AGENTROUTER_GROUP;
+      message = "Account group reset to auto (token /v1/models, fallback public).";
+    } else {
+      if (!/^[a-z0-9_-]+$/i.test(lower)) {
+        throw new Error(`Invalid group name: ${arg}. Use auto, all, or a gateway group name (e.g. default, core, core1, svip, neon).`);
+      }
+      nextConfig.group = lower;
+      if (envGroupOverride) process.env.AGENTROUTER_GROUP = lower;
+      message = lower === "all"
+        ? "Account group set to all (showing all public gateway models)."
+        : `Account group set to ${lower}.`;
+    }
+    await saveConfig(nextConfig, file);
+    const nextSettings = effectiveConfig(nextConfig);
+    const { filter } = await resolveModelFilter(nextSettings, key, dir, raw, lower === "auto" || lower === "reset" || lower === "off");
+    const models = toOpenCodeModelSpecs(cachedPricing, nextSettings.baseURL, filter);
+    await options.reloadModels?.(models);
+    const status = options.reloadModels ? `Models reloaded (${models.length}).` : "Restart OpenCode to apply.";
+    return `${message} ${status}${envGroupOverride ? " (Note: AGENTROUTER_GROUP env var will override agentrouter.json on restart.)" : ""}`;
   }
   if (action === "mirror") {
     const arg = value?.trim();
@@ -1839,7 +2029,8 @@ export async function manage(action: string, value?: string, options: Management
     const envBaseOverride = Boolean(process.env.AGENTROUTER_BASE_URL);
     if (envBaseOverride) process.env.AGENTROUTER_BASE_URL = targetOrigin;
     const pricing = await loadCachedPricing(dir);
-    await options.reloadModels?.(toOpenCodeModelSpecs(pricing, targetOrigin));
+    const { filter } = await resolveModelFilter({ baseURL: targetOrigin, group: settings.group }, key, dir, raw, false);
+    await options.reloadModels?.(toOpenCodeModelSpecs(pricing, targetOrigin, filter));
     const status = options.reloadModels ? "Models reloaded." : "Restart OpenCode to apply.";
     return `Gateway origin switched to ${targetOrigin}. ${status}${envBaseOverride ? " (Note: AGENTROUTER_BASE_URL env var will override agentrouter.json on restart.)" : ""}`;
   }
@@ -1873,10 +2064,13 @@ export async function manage(action: string, value?: string, options: Management
     return `Pacing set to ${interval} ms. Restart OpenCode to apply.`;
   }
   if (action === "pricing" || action === "sync" || action === "check") {
-    const live = await fetchLivePricing(settings.baseURL, raw);
+    const [live, filterResult] = await Promise.all([
+      fetchLivePricing(settings.baseURL, raw),
+      resolveModelFilter(settings, key, dir, raw, true),
+    ]);
     if (live) await saveCachedPricing(live, dir);
     const pricing = live ?? await loadCachedPricing(dir);
-    const models = toOpenCodeModelSpecs(pricing, settings.baseURL);
+    const models = toOpenCodeModelSpecs(pricing, settings.baseURL, filterResult.filter);
     if (action !== "check") await options.reloadModels?.(models);
     if (action === "sync") {
       const source = live ? "refreshed from gateway" : pricing ? "loaded from cache" : "loaded from built-in defaults";
@@ -1884,7 +2078,12 @@ export async function manage(action: string, value?: string, options: Management
       return `Catalog ${source}. ${status}\n${models.map(m => `${providerFor(m)}/${m.id}`).join("\n")}`;
     }
     if (action === "pricing") {
-      return `AgentRouter ${live ? "live" : pricing ? "cached" : "upstream fallback"} pricing (USD / million tokens)\n\nModel | Input | Output | Cache read | Groups | Protocol\n${models.map(m => `${m.id} | $${m.cost.input.toFixed(2)} | $${m.cost.output.toFixed(2)} | ${m.cost.cache_read === undefined ? "unknown" : `$${m.cost.cache_read.toFixed(2)}`} | ${formatModelGroups(m.groups)} | ${m.protocol}`).join("\n")}`;
+      const filterTag = filterResult.source === "group"
+        ? ` [group: ${settings.group}]`
+        : filterResult.source === "token" || filterResult.source === "token-cache"
+        ? " [account token]"
+        : "";
+      return `AgentRouter ${live ? "live" : pricing ? "cached" : "upstream fallback"} pricing (USD / million tokens)${filterTag}\n\nModel | Input | Output | Cache read | Groups | Protocol\n${models.map(m => `${m.id} | $${m.cost.input.toFixed(2)} | $${m.cost.output.toFixed(2)} | ${m.cost.cache_read === undefined ? "unknown" : `$${m.cost.cache_read.toFixed(2)}`} | ${formatModelGroups(m.groups)} | ${m.protocol}`).join("\n")}`;
     }
     if (!key) throw new Error("No AgentRouter API key: use /connect → AgentRouter in OpenCode or AGENTROUTER_API_KEY for the CLI");
     // Probes are real generation requests; bypass retries so health checks report actual gateway status.
@@ -1910,9 +2109,9 @@ export async function manage(action: string, value?: string, options: Management
       : "Monthly spend: unavailable";
     return `AgentRouter health (probes use tokens)\n${tokenLine}\n${probes.map(p => `${p.model}: ${p.status} (HTTP ${p.code})${p.message ? ` — ${p.message}` : ""}`).join("\n")}`;
   }
-  if (action !== "status" && action !== "") throw new Error(`Unknown action: ${action}. Use status, check, pricing, sync, mirror, fallback, pacing or key.`);
+  if (action !== "status" && action !== "") throw new Error(`Unknown action: ${action}. Use status, check, pricing, sync, group, mirror, fallback, pacing or key.`);
   const usage = key ? await fetchTokenUsage(key, settings.baseURL, raw) : null;
-  return `AgentRouter for OpenCode\nEndpoint: ${settings.baseURL}\nFallback: ${config.fallbackModel || "auto"}\nAPI key: ${key ? "configured" : "not configured"}\nMonthly spend: ${usage === null ? "unavailable" : `$${usage.toFixed(4)}`}\nPacing: ${settings.minIntervalMs} ms\nMax transport retries: ${settings.maxRetries}\nCommands: /agentrouter_status, /agentrouter_pricing, /agentrouter_sync, /agentrouter_check (uses tokens), /agentrouter_mirror [default|ps|<url>], /agentrouter_fallback [model|auto], /agentrouter_pacing [ms], /agentrouter_key <key>.`;
+  return `AgentRouter for OpenCode\nEndpoint: ${settings.baseURL}\nAccount group: ${settings.group || "auto"}\nFallback: ${config.fallbackModel || "auto"}\nAPI key: ${key ? "configured" : "not configured"}\nMonthly spend: ${usage === null ? "unavailable" : `$${usage.toFixed(4)}`}\nPacing: ${settings.minIntervalMs} ms\nMax transport retries: ${settings.maxRetries}\nCommands: /agentrouter_status, /agentrouter_pricing, /agentrouter_sync, /agentrouter_check (uses tokens), /agentrouter_group [group|auto|all], /agentrouter_mirror [default|ps|<url>], /agentrouter_fallback [model|auto], /agentrouter_pacing [ms], /agentrouter_key <key>.`;
 }
 
 export function normalizeCommandAction(action: string): string {
@@ -1924,6 +2123,7 @@ export function normalizeCommandAction(action: string): string {
     case "price": case "models": return "pricing";
     case "quota": case "status-live": return "check";
     case "endpoint": case "origin": return "mirror";
+    case "groups": case "account-group": return "group";
     default: return action.toLowerCase();
   }
 }
@@ -1971,11 +2171,6 @@ export default Plugin.define({
   async setup(ctx) {
     const dir = stateDir();
     let settings = effectiveConfig(await loadConfig());
-    const live = await fetchLivePricing(settings.baseURL);
-    if (live) await saveCachedPricing(live, dir).catch(() => {});
-    let models = toOpenCodeModelSpecs(live ?? await loadCachedPricing(dir), settings.baseURL);
-    const pacer = new Pacer(dir, () => settings.minIntervalMs);
-    const isOurs = (providerID: string) => providerID === PROVIDER_ID || (LEGACY_PROVIDER_NAMES as readonly string[]).includes(providerID);
     const getEffectiveApiKey = async () => {
       const env = environmentKey() || normalizeApiKey(settings.apiKey);
       if (env) return env;
@@ -1983,6 +2178,15 @@ export default Plugin.define({
       const credential = connection ? await ctx.integration.connection.resolve(connection) : undefined;
       return credential?.type === "key" ? normalizeApiKey(credential.key) : "";
     };
+    const startupKey = await getEffectiveApiKey().catch(() => "");
+    const [live, filterResult] = await Promise.all([
+      fetchLivePricing(settings.baseURL),
+      resolveModelFilter(settings, startupKey, dir, fetch, true),
+    ]);
+    if (live) await saveCachedPricing(live, dir).catch(() => {});
+    let models = toOpenCodeModelSpecs(live ?? await loadCachedPricing(dir), settings.baseURL, filterResult.filter);
+    const pacer = new Pacer(dir, () => settings.minIntervalMs);
+    const isOurs = (providerID: string) => providerID === PROVIDER_ID || (LEGACY_PROVIDER_NAMES as readonly string[]).includes(providerID);
     await ctx.integration.transform(editor => {
       editor.method.update({ integrationID: INTEGRATION_ID, method: { type: "key", label: "AgentRouter API key" } });
       editor.method.update({ integrationID: INTEGRATION_ID, method: { type: "env", names: ["AGENTROUTER_API_KEY", "AGENT_ROUTER_API_KEY"] } });
@@ -2059,11 +2263,10 @@ export default Plugin.define({
           await ctx.provider.reload();
         },
       });
-      if (action === "key" || action === "mirror" || action === "fallback" || (action === "pacing" && value !== undefined)) {
+      if (action === "key" || action === "group" || action === "mirror" || action === "fallback" || (action === "pacing" && value !== undefined)) {
         settings = effectiveConfig(await loadConfig());
       }
       if (action === "key") {
-        await ctx.provider.reload();
         return report.replace("Restart OpenCode to reload provider credentials.", "Provider credentials reloaded.");
       }
       return report.replace("Restart OpenCode to apply.", "Applied to new requests.");
@@ -2074,13 +2277,14 @@ export default Plugin.define({
         ["pricing", "Show AgentRouter model pricing and reload models"],
         ["sync", "Refresh the AgentRouter model catalog and reload models"],
         ["check", "Check AgentRouter model availability (uses tokens)"],
+        ["group", "Show or set AgentRouter account group filter (<group|auto|all>)"],
         ["mirror", "Toggle AgentRouter mirror (agentrouter.org <-> ps.air-outer.com) or set a custom URL"],
         ["fallback", "Show or set preferred AgentRouter fallback model (<model|auto>)"],
         ["pacing", "Show request pacing or set it with a millisecond value"],
         ["key", "Save an AgentRouter API key and reload credentials; prefer /connect"],
       ] as const) {
         editor.add({ name: `agentrouter_${action}`, description, async execute(input) {
-          const takesValue = action === "pacing" || action === "key" || action === "mirror" || action === "fallback";
+          const takesValue = action === "pacing" || action === "key" || action === "mirror" || action === "fallback" || action === "group";
           const value = takesValue ? input.prompt.text.trim() || undefined : undefined;
           const text = await execute(action, value);
           // OpenCode renders the description in the transcript and sends text to the model.
